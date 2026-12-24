@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Riftbound Decks" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <title>Riftbound — Decks I Can Build</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="bar">
+      <button class="nav icon-only" data-tab="scan" aria-label="Scan cards" aria-pressed="true">
+        <svg viewBox="0 0 24 24"><path d="M12 2c2.21 0 4 .9 4 2s-1.79 2-4 2-4-.9-4-2 1.79-2 4-2m0-2C6.48 0 2 4.48 2 10s4.48 10 10 10 10-4.48 10-10S17.52 0 12 0z"/></svg>
+        <span>Scan</span>
+      </button>
+      <button class="nav icon-only" data-tab="collection" aria-label="My collection">
+        <svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm16 16v-2h-6v2h6zm-6-5h6V5h-6v14zM7 3h10v18H7V3z"/></svg>
+        <span>Collection</span>
+      </button>
+      <button class="nav icon-only" data-tab="decks" aria-label="Decks I can build">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4V6zm0 5h16v12H4V11zm1.5-9L2 5.2 3.9 7H2v13h2V7H4v13h16V7h-2V5.2l1.9-1.8 1.4 1.4L16 9.4l-1.4-1.4-1.4 1.4L14.6 8l-1.4-1.4-1.4 1.4L13.2 6l-1.4-1.4-1.4 1.4L11.8 4l-1.4-1.4-1.4 1.4L10.4 2l-1.4 1.4z"/></svg>
+        <span>Decks</span>
+      </button>
+    </header>
+
+    <main class="panels">
+      <!-- Scan panel -->
+      <section class="panel active" id="panel-scan">
+        <div class="scan-card">
+          <div class="viewfinder" id="viewfinder">
+            <video id="scanner-video" playsinline autoplay muted></video>
+            <canvas id="scanner-canvas" class="hidden"></canvas>
+            <div class="frame-overlay">
+              <div class="corners"></div>
+              <p class="hint">Hold a card flat — set code and number at bottom left</p>
+            </div>
+            <div class="scan-status" id="scan-status">Ready</div>
+          </div>
+          <div class="scan-actions">
+            <button class="btn primary" id="btn-scan">Scan card</button>
+            <button class="btn outline" id="btn-manual">Enter manually</button>
+          </div>
+          <div class="last-scan" id="last-scan"></div>
+        </div>
+      </section>
+
+      <!-- Collection panel -->
+      <section class="panel" id="panel-collection">
+        <div class="toolbar">
+          <h2>My collection</h2>
+          <span class="badge" id="collection-count">0 cards</span>
+        </div>
+        <div class="card-list" id="collection-list">
+          <p class="empty">No cards yet. Scan your first card.</p>
+        </div>
+      </section>
+
+      <!-- Decks panel -->
+      <section class="panel" id="panel-decks">
+        <div class="toolbar">
+          <h2>Decks I can build</h2>
+          <span class="badge" id="deck-count">—</span>
+        </div>
+        <div class="deck-list" id="deck-list">
+          <p class="empty">Scan some cards, then see which meta decks you can complete.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="manual-dialog" class="modal">
+    <div class="modal-inner">
+      <h3>Add card manually</h3>
+      <p class="hint">Example: OGN 30 or OGN-030/298</p>
+      <input type="text" id="manual-input" placeholder="OGN 030" autocomplete="off" />
+      <div class="modal-actions">
+        <button class="btn outline" id="btn-manual-cancel">Cancel</button>
+        <button class="btn primary" id="btn-manual-add">Add</button>
+      </div>
+      <p id="manual-error" class="error hidden"></p>
+    </div>
+  </dialog>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
