@@ -36,7 +36,7 @@ let scannerActive = false;
 let videoStream = null;
 let videoTrack = null;
 let torchSupported = false;
-let torchEnabled = false;
+let torchEnabled = localStorage.getItem('riftbound-torch') !== 'false';
 let autoScanLoopActive = false;
 let autoScanTimer = null;
 let scanBusy = false;
@@ -49,13 +49,13 @@ let lastAddedId = null;
 let lastAddedAt = 0;
 let ambiguousVisible = false;
 
-const SCAN_INTERVAL_MS = 220;
-const DUPLICATE_COOLDOWN_MS = 3500;
-const REQUIRED_STREAK = 2;
+const SCAN_INTERVAL_MS = 330;
+const DUPLICATE_COOLDOWN_MS = 5000;
+const REQUIRED_STREAK = 3;
 
 // Matching thresholds (tuned from blur/dark/bright/offset benchmark)
-const AUTO_ADD_CONFIDENCE = 0.73;
-const AUTO_ADD_MARGIN = 0.045;
+const AUTO_ADD_CONFIDENCE = 0.80;
+const AUTO_ADD_MARGIN = 0.08;
 const AMBIGUOUS_CONFIDENCE = 0.66;
 
 const FRAME_W = 68;
@@ -73,6 +73,7 @@ const manualInput = document.getElementById('manual-input');
 const manualCancel = document.getElementById('btn-manual-cancel');
 const manualAdd = document.getElementById('btn-manual-add');
 const manualError = document.getElementById('manual-error');
+const rescanBtn = document.getElementById('btn-rescan');
 
 // Deck builder elements
 const decksListView = document.getElementById('decks-list-view');
@@ -186,7 +187,10 @@ function updateTorchUI() {
 }
 
 async function setTorch(on, persistPreference = true) {
-  if (persistPreference) torchEnabled = Boolean(on);
+  if (persistPreference) {
+    torchEnabled = Boolean(on);
+    try { localStorage.setItem('riftbound-torch', torchEnabled ? 'true' : 'false'); } catch (_) {}
+  }
   updateTorchUI();
   if (!torchSupported || !videoTrack || videoTrack.readyState !== 'live') return;
   try {
@@ -275,6 +279,25 @@ function isStreamAlive() {
   );
 }
 
+const TELEMETRY_KEY = 'riftbound-scan-telemetry';
+
+function logScanEvent(outcome, card, confidence, margin) {
+  try {
+    const raw = localStorage.getItem(TELEMETRY_KEY);
+    const events = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(events)) return;
+    events.push({
+      t: Date.now(),
+      outcome, // 'auto-add' | 'ambiguous' | 'rejected'
+      card: card ? card.name : null,
+      confidence: confidence != null ? Math.round(confidence * 100) : null,
+      margin: margin != null ? Math.round(margin * 1000) / 1000 : null,
+    });
+    if (events.length > 200) events.splice(0, events.length - 200);
+    localStorage.setItem(TELEMETRY_KEY, JSON.stringify(events));
+  } catch (_) {}
+}
+
 function cleanupCameraStream() {
   if (videoStream) {
     videoStream.getTracks().forEach(t => {
@@ -298,14 +321,26 @@ async function startCamera() {
     return false;
   }
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: 'environment' },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      },
-      audio: false,
-    });
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+        audio: false,
+      });
+    } catch (_) {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+    }
     videoStream = stream;
     videoTrack = stream.getVideoTracks()[0] || null;
     if (videoTrack) {
@@ -446,6 +481,7 @@ async function autoScanTick() {
         }
         if (candidateStreak >= REQUIRED_STREAK) {
           hideCandidates();
+          logScanEvent('auto-add', best.card, best.confidence, margin);
           await acceptCard(best.card);
         } else {
           setStatus(`Matching ${best.card.name} (${pct}%)…`);
@@ -456,6 +492,7 @@ async function autoScanTick() {
       if (!(best.card.id === lastAddedId && now - lastAddedAt < DUPLICATE_COOLDOWN_MS)) {
         candidateStreak = 0;
         if (!ambiguousVisible) {
+          logScanEvent('ambiguous', best.card, best.confidence, margin);
           showCandidates(topCandidates);
         }
         setStatus(`Close match (${pct}%) — tap below or hold steady`);
@@ -464,6 +501,7 @@ async function autoScanTick() {
       candidateId = null;
       candidateStreak = 0;
       if (ambiguousVisible) hideCandidates();
+      logScanEvent('rejected', best.card, best.confidence, margin);
       setStatus('Hold a card inside the frame');
     }
   } catch (e) {
@@ -501,6 +539,11 @@ manualBtn.addEventListener('click', () => {
   manualDialog.showModal();
 });
 manualCancel.addEventListener('click', () => manualDialog.close());
+
+rescanBtn?.addEventListener('click', () => {
+  pauseAutoScanLoop();
+  startAutoScanLoop();
+});
 manualDialog.addEventListener('close', () => {
   if (currentTab === 'scan') startAutoScanLoop();
 });

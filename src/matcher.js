@@ -1,13 +1,13 @@
 let cachedHashes = null;
 
-function decodeBase64(b64) {
+export function decodeBase64(b64) {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
 }
 
-function bytesToUint32Array(bytes) {
+export function bytesToUint32Array(bytes) {
   const out = new Uint32Array(bytes.length >> 2);
   for (let i = 0; i < out.length; i++) {
     const o = i << 2;
@@ -16,7 +16,7 @@ function bytesToUint32Array(bytes) {
   return out;
 }
 
-function normalizeColor(bytes) {
+export function normalizeColor(bytes) {
   // Normalize RGB grid by mean brightness so darker/brighter lighting compares fairly
   let sum = 0;
   for (let i = 0; i < bytes.length; i++) sum += bytes[i];
@@ -26,7 +26,7 @@ function normalizeColor(bytes) {
   return out;
 }
 
-function normalizeGray(bytes) {
+export function normalizeGray(bytes) {
   // Mean-center and unit-length normalize for fast cosine/NCC dot product
   let sum = 0;
   for (let i = 0; i < bytes.length; i++) sum += bytes[i];
@@ -40,6 +40,22 @@ function normalizeGray(bytes) {
   }
   const inv = normSq > 1e-6 ? 1 / Math.sqrt(normSq) : 0;
   for (let i = 0; i < bytes.length; i++) out[i] *= inv;
+  return out;
+}
+
+// Min-max contrast stretch for low-contrast / uneven-lighting frames
+function contrastStretch(bytes) {
+  let min = 255;
+  let max = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const v = bytes[i];
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  const range = max - min;
+  if (range < 1) return new Float32Array(bytes);
+  const out = new Float32Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) out[i] = (bytes[i] - min) / range * 255;
   return out;
 }
 
@@ -79,11 +95,12 @@ export function computeFrameDescriptor(rgba, width, height) {
       dGray[y * dW + x] = 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
     }
   }
+  const dGrayStr = contrastStretch(dGray);
   const hashBytes = new Uint8Array(32);
   let bitIdx = 0;
   for (let y = 0; y < dH; y++) {
     for (let x = 0; x < dW - 1; x++) {
-      if (dGray[y * dW + x + 1] > dGray[y * dW + x]) {
+      if (dGrayStr[y * dW + x + 1] > dGrayStr[y * dW + x]) {
         hashBytes[bitIdx >> 3] |= 1 << (bitIdx & 7);
       }
       bitIdx++;
@@ -141,7 +158,7 @@ export function computeFrameDescriptor(rgba, width, height) {
   return {
     h: bytesToUint32Array(hashBytes),
     c: normalizeColor(colorBytes),
-    g: normalizeGray(grayBytes),
+    g: normalizeGray(contrastStretch(grayBytes)),
   };
 }
 
@@ -170,14 +187,14 @@ export function matchCardFrame(hashDB, descriptor, cardDB) {
     // Typical same-card diff is < 0.22 per channel; clamp into 0..1 similarity
     const colorSim = Math.max(0, 1 - (colDiff / 48) / 0.8);
 
-    const score = 0.62 * hashSim + 0.38 * colorSim;
+    const score = 0.50 * hashSim + 0.50 * colorSim;
     coarse[i] = { idx: i, score, hashSim, colorSim };
   }
 
   coarse.sort((a, b) => b.score - a.score);
 
   // Stage 2: re-rank top 30 using NCC (normalized cross-correlation) on 8x8 grayscale
-  const topN = Math.min(30, coarse.length);
+  const topN = Math.min(60, coarse.length);
   const refined = [];
   for (let i = 0; i < topN; i++) {
     const item = coarse[i];
@@ -187,7 +204,7 @@ export function matchCardFrame(hashDB, descriptor, cardDB) {
     for (let k = 0; k < 64; k++) ncc += qG[k] * eg[k];
     const nccSim = Math.max(0, (ncc + 1) * 0.5); // map [-1,1] -> [0,1]
 
-    const confidence = 0.48 * item.hashSim + 0.27 * item.colorSim + 0.25 * nccSim;
+    const confidence = 0.40 * item.hashSim + 0.35 * item.colorSim + 0.25 * nccSim;
     const card = cardDB.cards.find(c => c.id === e.id);
     if (card) {
       refined.push({ card, confidence, hashSim: item.hashSim, colorSim: item.colorSim, nccSim });
@@ -200,6 +217,6 @@ export function matchCardFrame(hashDB, descriptor, cardDB) {
   return {
     best: refined[0],
     second: refined[1] || null,
-    topCandidates: refined.slice(0, 3),
+    topCandidates: refined.slice(0, 5),
   };
 }

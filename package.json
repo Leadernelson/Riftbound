@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "start": "vite preview",
     "fetch-cards": "node scripts/fetch-cards.mjs",
-    "build-hashes": "node scripts/build-card-hashes.mjs"
+    "build-hashes": "node scripts/build-card-hashes.mjs",
+    "benchmark-match": "node scripts/benchmark-match.mjs"
   },
   "devDependencies": {
     "sharp": "^0.35.6",
