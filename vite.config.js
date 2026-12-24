@@ -8,7 +8,7 @@ const __dirname = path.dirname(__filename);
 
 export default defineConfig({
   root: '.',
-  base: '/',
+  base: '/Riftbound/',
   publicDir: 'public',
   build: {
     outDir: 'dist',
