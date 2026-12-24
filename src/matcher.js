@@ -59,6 +59,43 @@ function contrastStretch(bytes) {
   return out;
 }
 
+// Gray-world white balance: scale R/G/B so the frame's mean is neutral gray,
+// neutralizing warm indoor / cool daylight color casts before descriptors.
+function grayWorldNormalize(rgba, width, height) {
+  const len = width * height * 4;
+  let rSum = 0, gSum = 0, bSum = 0;
+  for (let i = 0; i < len; i += 4) {
+    rSum += rgba[i];
+    gSum += rgba[i + 1];
+    bSum += rgba[i + 2];
+  }
+  const n = width * height;
+  const meanR = rSum / n || 1;
+  const meanG = gSum / n || 1;
+  const meanB = bSum / n || 1;
+  const grayMean = (meanR + meanG + meanB) / 3;
+  const sr = grayMean / meanR;
+  const sg = grayMean / meanG;
+  const sb = grayMean / meanB;
+  const out = new Uint8ClampedArray(rgba);
+  for (let i = 0; i < len; i += 4) {
+    out[i] = Math.min(255, Math.max(0, rgba[i] * sr));
+    out[i + 1] = Math.min(255, Math.max(0, rgba[i + 1] * sg));
+    out[i + 2] = Math.min(255, Math.max(0, rgba[i + 2] * sb));
+  }
+  return out;
+}
+
+// Clamp specular highlight / glare pixels so foil or sleeved cards don't
+// dominate the descriptor with near-white reflections.
+function clampGlare(bytes, threshold = 245) {
+  const out = new Uint8Array(bytes);
+  for (let i = 0; i < bytes.length; i++) {
+    if (out[i] > threshold) out[i] = threshold;
+  }
+  return out;
+}
+
 // Fast 32-bit Hamming weight (popcount)
 function popcount32(x) {
   x -= (x >>> 1) & 0x55555555;
@@ -84,6 +121,10 @@ export async function loadCardHashes() {
 }
 
 export function computeFrameDescriptor(rgba, width, height) {
+  // Neutralize lighting color casts (gray-world) so warm indoor / cool daylight
+  // doesn't shift the color-grid descriptor.
+  rgba = grayWorldNormalize(rgba, width, height);
+
   // 1. 17x16 grayscale for 256-bit dHash
   const dW = 17, dH = 16;
   const dGray = new Float32Array(dW * dH);
@@ -158,13 +199,14 @@ export function computeFrameDescriptor(rgba, width, height) {
   return {
     h: bytesToUint32Array(hashBytes),
     c: normalizeColor(colorBytes),
-    g: normalizeGray(contrastStretch(grayBytes)),
+    g: normalizeGray(contrastStretch(clampGlare(grayBytes))),
   };
 }
 
 export function matchCardFrame(hashDB, descriptor, cardDB) {
   if (!hashDB || !descriptor || !cardDB) return null;
   const { entries } = hashDB;
+  const byId = new Map(cardDB.cards.map(c => [c.id, c]));
   const qH = descriptor.h;
   const qC = descriptor.c;
   const qG = descriptor.g;
@@ -205,7 +247,7 @@ export function matchCardFrame(hashDB, descriptor, cardDB) {
     const nccSim = Math.max(0, (ncc + 1) * 0.5); // map [-1,1] -> [0,1]
 
     const confidence = 0.40 * item.hashSim + 0.35 * item.colorSim + 0.25 * nccSim;
-    const card = cardDB.cards.find(c => c.id === e.id);
+    const card = byId.get(e.id);
     if (card) {
       refined.push({ card, confidence, hashSim: item.hashSim, colorSim: item.colorSim, nccSim });
     }

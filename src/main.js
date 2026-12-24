@@ -375,8 +375,10 @@ function stopCamera() {
   cleanupCameraStream();
 }
 
-// Crop strictly to .card-frame (with matching inset), accounting for object-fit: cover
-function captureCardFrameRgba() {
+// Crop strictly to .card-frame (with matching inset), accounting for object-fit: cover.
+// cropScale: distance tolerance (0.9/1.0/1.1 around the card-frame region).
+// offX/offY: off-center framing tolerance as a fraction of crop size (-0.1..0.1).
+function captureCardFrameRgba(cropScale = 1, offX = 0, offY = 0) {
   if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
 
   const vfRect = viewfinder.getBoundingClientRect();
@@ -386,16 +388,16 @@ function captureCardFrameRgba() {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
 
-  const scale = Math.max(vfRect.width / vw, vfRect.height / vh);
-  const renderedW = vw * scale;
-  const renderedH = vh * scale;
-  const offsetX = (renderedW - vfRect.width) / 2;
-  const offsetY = (renderedH - vfRect.height) / 2;
+  const renderScale = Math.max(vfRect.width / vw, vfRect.height / vh);
+  const renderedW = vw * renderScale;
+  const renderedH = vh * renderScale;
+  const renderOffsetX = (renderedW - vfRect.width) / 2;
+  const renderOffsetY = (renderedH - vfRect.height) / 2;
 
-  const rawSx = (frameRect.left - vfRect.left + offsetX) / scale;
-  const rawSy = (frameRect.top - vfRect.top + offsetY) / scale;
-  const rawSw = frameRect.width / scale;
-  const rawSh = frameRect.height / scale;
+  const rawSx = (frameRect.left - vfRect.left + renderOffsetX) / renderScale;
+  const rawSy = (frameRect.top - vfRect.top + renderOffsetY) / renderScale;
+  const rawSw = frameRect.width / renderScale;
+  const rawSh = frameRect.height / renderScale;
 
   const inset = hashDB?.inset ?? 0.04;
   const sx = Math.max(0, rawSx + rawSw * inset);
@@ -404,10 +406,20 @@ function captureCardFrameRgba() {
   const sh = Math.min(vh - sy, rawSh * (1 - inset * 2));
   if (sw < 16 || sh < 16) return null;
 
+  // Base card region (inset-adjusted). Apply scale (distance) and offset
+  // (off-center framing) around its center, clamped to video bounds.
+  const centerX = sx + sw / 2;
+  const centerY = sy + sh / 2;
+  const cw = sw * cropScale;
+  const ch = sh * cropScale;
+  let cx = Math.max(0, Math.min(vw - cw, centerX - cw / 2 + offX * cw));
+  let cy = Math.max(0, Math.min(vh - ch, centerY - ch / 2 + offY * ch));
+  if (cw < 16 || ch < 16) return null;
+
   canvas.width = FRAME_W;
   canvas.height = FRAME_H;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, FRAME_W, FRAME_H);
+  ctx.drawImage(video, cx, cy, cw, ch, 0, 0, FRAME_W, FRAME_H);
   return ctx.getImageData(0, 0, FRAME_W, FRAME_H).data;
 }
 
@@ -447,20 +459,29 @@ async function autoScanTick() {
       }
     }
 
-    const rgba = captureCardFrameRgba();
-    if (!rgba) {
+    const scales = [0.9, 1.0, 1.1];
+    const offsets = [[0, 0], [0, -0.1], [0, 0.1], [-0.1, 0], [0.1, 0]];
+    let bestMatch = null;
+    for (const scale of scales) {
+      for (const [ox, oy] of offsets) {
+        const rgba = captureCardFrameRgba(scale, ox, oy);
+        if (!rgba) continue;
+        const descriptor = computeFrameDescriptor(rgba, FRAME_W, FRAME_H);
+        const match = matchCardFrame(hashDB, descriptor, cardDB);
+        if (match && (!bestMatch || match.best.confidence > bestMatch.best.confidence)) {
+          bestMatch = match;
+          // Confident enough — no need to keep searching crops/scales.
+          if (bestMatch.best.confidence >= 0.95) break;
+        }
+      }
+      if (bestMatch && bestMatch.best.confidence >= 0.95) break;
+    }
+    if (!bestMatch) {
       scheduleNextAutoScan();
       return;
     }
 
-    const descriptor = computeFrameDescriptor(rgba, FRAME_W, FRAME_H);
-    const match = matchCardFrame(hashDB, descriptor, cardDB);
-    if (!match) {
-      scheduleNextAutoScan();
-      return;
-    }
-
-    const { best, second, topCandidates } = match;
+    const { best, second, topCandidates } = bestMatch;
     const margin = second ? best.confidence - second.confidence : 1;
     const now = Date.now();
     const pct = Math.round(best.confidence * 100);
