@@ -193,6 +193,11 @@ main { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: 
 .btn.primary:active { opacity: 0.85; }
 .btn.outline { background: transparent; border: 1px solid var(--border); color: var(--text); }
 .btn.outline:active { background: var(--surface); }
+.torch-btn[aria-pressed="true"] {
+  background: rgba(250, 204, 21, 0.16);
+  border-color: #facc15;
+  color: #fde047;
+}
 
 .last-scan { min-height: 70px; display: flex; align-items: center; gap: 8px; }
 .scan-result { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); font-size: 13px; }

@@ -10,6 +10,8 @@ let collection = []; // array of { ...card, count }
 let scannerActive = false;
 let videoStream = null;
 let videoTrack = null;
+let torchSupported = false;
+let torchEnabled = false;
 let autoScanLoopActive = false;
 let autoScanTimer = null;
 let scanBusy = false;
@@ -39,6 +41,7 @@ const canvas = document.getElementById('scanner-canvas');
 const viewfinder = document.getElementById('viewfinder');
 const cardFrame = document.getElementById('card-frame');
 const candidatesEl = document.getElementById('scan-candidates');
+const torchBtn = document.getElementById('btn-torch');
 const manualBtn = document.getElementById('btn-manual');
 const manualDialog = document.getElementById('manual-dialog');
 const manualInput = document.getElementById('manual-input');
@@ -61,12 +64,15 @@ function showTab(tabId) {
   if (tabId === 'collection') {
     pauseAutoScanLoop();
     hideCandidates();
+    setTorch(false, false);
     renderCollection(collection, cardDB);
   } else if (tabId === 'decks') {
     pauseAutoScanLoop();
     hideCandidates();
+    setTorch(false, false);
     renderDecks(rankDecksForCollection(collection, cardDB));
   } else if (tabId === 'scan') {
+    if (torchEnabled && torchSupported) setTorch(true, false);
     startAutoScanLoop();
   }
 }
@@ -127,19 +133,57 @@ async function acceptCard(card) {
 
 // --- Camera ---
 
+function updateTorchUI() {
+  if (!torchBtn) return;
+  torchBtn.classList.toggle('hidden', !torchSupported);
+  torchBtn.setAttribute('aria-pressed', torchEnabled ? 'true' : 'false');
+  torchBtn.textContent = torchEnabled ? 'Flash on' : 'Flash off';
+}
+
+async function setTorch(on, persistPreference = true) {
+  if (persistPreference) torchEnabled = Boolean(on);
+  updateTorchUI();
+  if (!torchSupported || !videoTrack || videoTrack.readyState !== 'live') return;
+  try {
+    await videoTrack.applyConstraints({ advanced: [{ torch: Boolean(on) }] });
+  } catch (e) {
+    console.warn('Could not toggle flash:', e);
+    if (on) {
+      torchEnabled = false;
+      updateTorchUI();
+      setStatus('Flash unavailable on this device', true);
+    }
+  }
+}
+
+torchBtn?.addEventListener('click', () => {
+  setTorch(!torchEnabled, true);
+});
+
 async function configureCameraTrack(track) {
-  if (!track || !track.getCapabilities || !track.applyConstraints) return;
+  torchSupported = false;
+  if (!track || !track.getCapabilities || !track.applyConstraints) {
+    updateTorchUI();
+    return;
+  }
   try {
     const caps = track.getCapabilities();
+    torchSupported = Boolean(caps.torch);
+    updateTorchUI();
+
     const advanced = {};
     if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
       advanced.focusMode = 'continuous';
+    }
+    if (torchSupported && torchEnabled && currentTab === 'scan' && !document.hidden) {
+      advanced.torch = true;
     }
     if (Object.keys(advanced).length) {
       await track.applyConstraints({ advanced: [advanced] });
     }
   } catch (e) {
-    console.warn('Could not apply camera focus constraints:', e);
+    console.warn('Could not apply camera focus/torch constraints:', e);
+    updateTorchUI();
   }
 }
 
@@ -474,8 +518,12 @@ async function resumeScannerIfNeeded() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) pauseAutoScanLoop();
-  else resumeScannerIfNeeded();
+  if (document.hidden) {
+    pauseAutoScanLoop();
+    setTorch(false, false);
+  } else {
+    resumeScannerIfNeeded();
+  }
 });
 
 window.addEventListener('pageshow', () => {
