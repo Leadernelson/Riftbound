@@ -122,8 +122,25 @@ async function triggerRefocus(e) {
 
 viewfinder.addEventListener('click', triggerRefocus);
 
+function isStreamAlive() {
+  return Boolean(
+    scannerActive &&
+    videoStream &&
+    videoStream.active &&
+    videoTrack &&
+    videoTrack.readyState === 'live'
+  );
+}
+
 async function startCamera() {
-  if (scannerActive) return true;
+  if (isStreamAlive()) {
+    if (video.paused) await video.play().catch(() => {});
+    return true;
+  }
+  // Clean up any dead/stale stream before restarting (e.g. after locking phone screen)
+  if (videoStream || scannerActive) {
+    cleanupCameraStream();
+  }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     setStatus('Camera unavailable — use manual entry', true);
     return false;
@@ -139,6 +156,15 @@ async function startCamera() {
     });
     videoStream = stream;
     videoTrack = stream.getVideoTracks()[0] || null;
+    if (videoTrack) {
+      videoTrack.addEventListener('ended', () => {
+        console.warn('Camera track ended — will restart on resume');
+        cleanupCameraStream();
+        if (!document.hidden && currentTab === 'scan') {
+          startCamera().then(ok => { if (ok) startAutoScanLoop(); });
+        }
+      });
+    }
     video.srcObject = stream;
     scannerActive = true;
     if (video.readyState < 1) {
@@ -148,7 +174,7 @@ async function startCamera() {
     }
     await video.play().catch(() => {});
     await configureCameraTrack(videoTrack);
-    setStatus('Auto-scanning — align card ID in the box');
+    setStatus('Auto-scanning — align card title or ID in the box');
     return true;
   } catch (e) {
     console.error(e);
@@ -157,16 +183,21 @@ async function startCamera() {
   }
 }
 
-function stopCamera() {
-  pauseAutoScanLoop();
-  if (!scannerActive) return;
+function cleanupCameraStream() {
   if (videoStream) {
-    videoStream.getTracks().forEach(t => t.stop());
+    videoStream.getTracks().forEach(t => {
+      try { t.stop(); } catch (_) {}
+    });
     videoStream = null;
   }
   videoTrack = null;
   video.srcObject = null;
   scannerActive = false;
+}
+
+function stopCamera() {
+  pauseAutoScanLoop();
+  cleanupCameraStream();
 }
 
 // Crop strictly to the #id-target rectangle, accounting for video object-fit: cover
@@ -194,70 +225,15 @@ function captureTargetFrame() {
   const sh = Math.min(vh - sy, targetRect.height / scale);
   if (sw < 10 || sh < 10) return null;
 
-  // Render at comfortable resolution with a clean padding border for Tesseract LSTM
-  const pad = 16;
+  // Keep the natural RGB image (with slight upscale + no destructive inversion)
+  // so Tesseract 5 LSTM handles colored banners, white-on-red, and black-on-cream cleanly.
   const drawW = Math.min(960, Math.max(600, Math.round(sw * 1.5)));
   const drawH = Math.round(drawW * (sh / sw));
-  const outW = drawW + pad * 2;
-  const outH = drawH + pad * 2;
-  canvas.width = outW;
-  canvas.height = outH;
+  canvas.width = drawW;
+  canvas.height = drawH;
 
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, outW, outH);
-  ctx.drawImage(video, sx, sy, sw, sh, pad, pad, drawW, drawH);
-
-  // Grayscale + border-based polarity check + percentile contrast stretch
-  const imgData = ctx.getImageData(pad, pad, drawW, drawH);
-  const d = imgData.data;
-  const hist = new Uint32Array(256);
-  const pixelCount = drawW * drawH;
-  const grayBuf = new Uint8Array(pixelCount);
-  let edgeLumSum = 0;
-  let edgeCount = 0;
-
-  for (let y = 0; y < drawH; y++) {
-    for (let x = 0; x < drawW; x++) {
-      const p = y * drawW + x;
-      const i = p * 4;
-      const g = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-      grayBuf[p] = g;
-      hist[g]++;
-      if (y < 6 || y >= drawH - 6 || x < 6 || x >= drawW - 6) {
-        edgeLumSum += g;
-        edgeCount++;
-      }
-    }
-  }
-
-  // Find 2nd and 98th percentile to normalize contrast under uneven lighting
-  const lowCut = Math.floor(pixelCount * 0.02);
-  const highCut = Math.floor(pixelCount * 0.98);
-  let acc = 0, minG = 0, maxG = 255;
-  for (let v = 0; v < 256; v++) {
-    acc += hist[v];
-    if (acc >= lowCut) { minG = v; break; }
-  }
-  acc = 0;
-  for (let v = 255; v >= 0; v--) {
-    acc += hist[v];
-    if (acc >= pixelCount - highCut) { maxG = v; break; }
-  }
-  const range = Math.max(24, maxG - minG);
-  const invert = (edgeLumSum / Math.max(1, edgeCount)) < 130;
-
-  for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
-    let norm = ((grayBuf[p] - minG) * 255) / range;
-    norm = Math.max(0, Math.min(255, norm));
-    if (invert) norm = 255 - norm;
-    d[i] = d[i + 1] = d[i + 2] = norm;
-  }
-
-  // Fill outer margin with white so Tesseract always sees dark text on white background
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, outW, outH);
-  ctx.putImageData(imgData, pad, pad);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, drawW, drawH);
 
   return canvas.toDataURL('image/png');
 }
@@ -268,7 +244,7 @@ async function ensureTesseract() {
       const { createWorker, PSM } = await import('tesseract.js');
       const worker = await createWorker('eng');
       await worker.setParameters({
-        tessedit_pageseg_mode: PSM.SINGLE_LINE,
+        tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
         tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-.:,'* ",
       });
       return worker;
@@ -311,7 +287,7 @@ async function autoScanTick() {
 
   scanBusy = true;
   try {
-    if (!scannerActive) {
+    if (!isStreamAlive()) {
       const ok = await startCamera();
       if (!ok) {
         autoScanLoopActive = false;
@@ -430,9 +406,24 @@ async function init() {
 
 init();
 
+async function resumeScannerIfNeeded() {
+  if (document.hidden || currentTab !== 'scan' || manualDialog.open) return;
+  if (!isStreamAlive()) {
+    setStatus('Restarting camera…');
+    await startCamera();
+  } else if (video.paused) {
+    await video.play().catch(() => {});
+  }
+  startAutoScanLoop();
+}
+
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pauseAutoScanLoop();
-  else if (currentTab === 'scan') startAutoScanLoop();
+  else resumeScannerIfNeeded();
+});
+
+window.addEventListener('pageshow', () => {
+  resumeScannerIfNeeded();
 });
 
 // Expose stop on page hide

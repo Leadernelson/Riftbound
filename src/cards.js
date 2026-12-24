@@ -118,13 +118,25 @@ export function findCardByOcr(cardDB, parsed) {
 export function findCardFromOcrText(cardDB, text) {
   if (!cardDB || !text) return { card: null, parsed: null, matchType: null };
   const knownSets = new Set(cardDB.bySet.keys());
+
+  // 1. Check collector ID across the full text
   const candidates = parseAllOcrCandidates(text, knownSets);
   for (const parsed of candidates) {
     const card = findCardByOcr(cardDB, parsed);
     if (card) return { card, parsed, matchType: 'id' };
   }
+
+  // 2. Check each OCR line individually for a clean card name match
+  const lines = text.split(/[\r\n]+/).map(l => l.trim()).filter(l => l.length >= 4);
+  for (const line of lines) {
+    const byLine = findCardByName(cardDB, line);
+    if (byLine) return { card: byLine, parsed: candidates[0] || null, matchType: 'name' };
+  }
+
+  // 3. Fallback: check full normalized text for a card name substring
   const byName = findCardByName(cardDB, text);
   if (byName) return { card: byName, parsed: candidates[0] || null, matchType: 'name' };
+
   return { card: null, parsed: candidates[0] || null, matchType: null };
 }
 
