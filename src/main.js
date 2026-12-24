@@ -74,19 +74,12 @@ async function configureCameraTrack(track) {
     if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
       advanced.focusMode = 'continuous';
     }
-    // Slight zoom lets users hold the card further back so the camera focuses sharply
-    if (caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number') {
-      const targetZoom = Math.min(caps.zoom.max, Math.max(caps.zoom.min, 1.8));
-      if (targetZoom > caps.zoom.min) {
-        advanced.zoom = targetZoom;
-      }
-    }
 
     if (Object.keys(advanced).length) {
       await track.applyConstraints({ advanced: [advanced] });
     }
   } catch (e) {
-    console.warn('Could not apply camera focus/zoom constraints:', e);
+    console.warn('Could not apply camera focus constraints:', e);
   }
 }
 
@@ -201,28 +194,41 @@ function captureTargetFrame() {
   const sh = Math.min(vh - sy, targetRect.height / scale);
   if (sw < 10 || sh < 10) return null;
 
-  // Render at comfortable resolution for OCR
-  const outW = Math.min(1000, Math.max(600, Math.round(sw * 1.5)));
-  const outH = Math.round(outW * (sh / sw));
+  // Render at comfortable resolution with a clean padding border for Tesseract LSTM
+  const pad = 16;
+  const drawW = Math.min(960, Math.max(600, Math.round(sw * 1.5)));
+  const drawH = Math.round(drawW * (sh / sw));
+  const outW = drawW + pad * 2;
+  const outH = drawH + pad * 2;
   canvas.width = outW;
   canvas.height = outH;
 
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.drawImage(video, sx, sy, sw, sh, pad, pad, drawW, drawH);
 
-  // Grayscale + percentile contrast stretch + auto-invert for light text on dark frame
-  const imgData = ctx.getImageData(0, 0, outW, outH);
+  // Grayscale + border-based polarity check + percentile contrast stretch
+  const imgData = ctx.getImageData(pad, pad, drawW, drawH);
   const d = imgData.data;
   const hist = new Uint32Array(256);
-  const pixelCount = outW * outH;
+  const pixelCount = drawW * drawH;
   const grayBuf = new Uint8Array(pixelCount);
-  let lumSum = 0;
+  let edgeLumSum = 0;
+  let edgeCount = 0;
 
-  for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
-    const g = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-    grayBuf[p] = g;
-    hist[g]++;
-    lumSum += g;
+  for (let y = 0; y < drawH; y++) {
+    for (let x = 0; x < drawW; x++) {
+      const p = y * drawW + x;
+      const i = p * 4;
+      const g = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      grayBuf[p] = g;
+      hist[g]++;
+      if (y < 6 || y >= drawH - 6 || x < 6 || x >= drawW - 6) {
+        edgeLumSum += g;
+        edgeCount++;
+      }
+    }
   }
 
   // Find 2nd and 98th percentile to normalize contrast under uneven lighting
@@ -238,8 +244,8 @@ function captureTargetFrame() {
     acc += hist[v];
     if (acc >= pixelCount - highCut) { maxG = v; break; }
   }
-  const range = Math.max(20, maxG - minG);
-  const invert = (lumSum / pixelCount) < 125;
+  const range = Math.max(24, maxG - minG);
+  const invert = (edgeLumSum / Math.max(1, edgeCount)) < 130;
 
   for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
     let norm = ((grayBuf[p] - minG) * 255) / range;
@@ -247,7 +253,11 @@ function captureTargetFrame() {
     if (invert) norm = 255 - norm;
     d[i] = d[i + 1] = d[i + 2] = norm;
   }
-  ctx.putImageData(imgData, 0, 0);
+
+  // Fill outer margin with white so Tesseract always sees dark text on white background
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.putImageData(imgData, pad, pad);
 
   return canvas.toDataURL('image/png');
 }
@@ -259,7 +269,7 @@ async function ensureTesseract() {
       const worker = await createWorker('eng');
       await worker.setParameters({
         tessedit_pageseg_mode: PSM.SINGLE_LINE,
-        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-.:* ',
+        tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-.:,'* ",
       });
       return worker;
     })().catch(err => {

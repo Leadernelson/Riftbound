@@ -116,14 +116,84 @@ export function findCardByOcr(cardDB, parsed) {
 }
 
 export function findCardFromOcrText(cardDB, text) {
-  if (!cardDB || !text) return { card: null, parsed: null };
+  if (!cardDB || !text) return { card: null, parsed: null, matchType: null };
   const knownSets = new Set(cardDB.bySet.keys());
   const candidates = parseAllOcrCandidates(text, knownSets);
   for (const parsed of candidates) {
     const card = findCardByOcr(cardDB, parsed);
-    if (card) return { card, parsed };
+    if (card) return { card, parsed, matchType: 'id' };
   }
-  return { card: null, parsed: candidates[0] || null };
+  const byName = findCardByName(cardDB, text);
+  if (byName) return { card: byName, parsed: candidates[0] || null, matchType: 'name' };
+  return { card: null, parsed: candidates[0] || null, matchType: null };
+}
+
+function normalizeName(s) {
+  return (s || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  const al = a.length;
+  const bl = b.length;
+  if (!al) return bl;
+  if (!bl) return al;
+  let prev = new Uint16Array(bl + 1);
+  let curr = new Uint16Array(bl + 1);
+  for (let j = 0; j <= bl; j++) prev[j] = j;
+  for (let i = 1; i <= al; i++) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= bl; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const tmp = prev; prev = curr; curr = tmp;
+  }
+  return prev[bl];
+}
+
+// Fuzzy match OCR text against card names (preferring standard printings over showcase/alt)
+export function findCardByName(cardDB, rawText) {
+  const query = normalizeName(rawText);
+  if (query.length < 4) return null;
+
+  let bestCard = null;
+  let bestScore = 0;
+
+  for (const card of cardDB.cards) {
+    const target = normalizeName(card.name);
+    if (target.length < 3) continue;
+
+    let score = 0;
+    if (query === target) {
+      score = 1.0;
+    } else if (query.includes(target) && target.length >= 5) {
+      score = 0.94;
+    } else {
+      const maxLen = Math.max(query.length, target.length);
+      if (Math.abs(query.length - target.length) > Math.max(4, Math.floor(maxLen * 0.35))) {
+        continue;
+      }
+      const dist = levenshtein(query, target);
+      score = 1 - dist / maxLen;
+    }
+
+    // Prefer standard printing (e.g. "001-167") over showcase/alt-art on ties
+    const isStandard = /^\d+-\d+$/.test(card.number);
+    const adjusted = score + (isStandard ? 0.005 : 0);
+
+    if (score >= 0.78 && adjusted > bestScore) {
+      bestScore = adjusted;
+      bestCard = card;
+    }
+  }
+
+  return bestCard;
 }
 
 export function findCardById(cardDB, id) {
