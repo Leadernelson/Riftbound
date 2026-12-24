@@ -129,7 +129,7 @@ async function processCard(card) {
     .toBuffer({ resolveWithObject: true });
 
   const desc = computeDescriptorFromRgba(data, info.width, info.height);
-  return { id: card.id, ...desc };
+  return { id: card.id, domain: card.domain || 'Colorless', ...desc };
 }
 
 async function main() {
@@ -160,10 +160,39 @@ async function main() {
 
   await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
   const valid = results.filter(Boolean);
+
+  // Precompute per-domain average color signatures for scan-time pre-filtering.
+  // Each signature is a normalized 48-channel color grid (values around 1.0).
+  const byDomain = {};
+  for (const entry of valid) {
+    const d = entry.domain || 'Colorless';
+    if (!byDomain[d]) byDomain[d] = [];
+    byDomain[d].push(entry);
+  }
+  const domainSignatures = {};
+  for (const [d, entries] of Object.entries(byDomain)) {
+    const sum = new Float32Array(48).fill(0);
+    for (const e of entries) {
+      const buf = Buffer.from(e.c, 'base64');
+      for (let i = 0; i < 48; i++) sum[i] += buf[i];
+    }
+    const n = entries.length;
+    const mean = new Float32Array(48);
+    for (let i = 0; i < 48; i++) mean[i] = sum[i] / n;
+    const mSum = mean.reduce((a, b) => a + b, 0) || 1;
+    const normMean = new Float32Array(48);
+    // Normalize by per-channel mean brightness (matches matcher.normalizeColor),
+    // so values are around 1.0 and comparable to descriptor.c.
+    const channelMean = mSum / 48;
+    for (let i = 0; i < 48; i++) normMean[i] = mean[i] / channelMean;
+    domainSignatures[d] = Array.from(normMean);
+  }
+
   const payload = {
     version: 1,
     inset: INSET,
     count: valid.length,
+    domainSignatures,
     cards: valid,
   };
   fs.writeFileSync(OUT_PATH, JSON.stringify(payload));

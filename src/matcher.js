@@ -112,11 +112,17 @@ export async function loadCardHashes() {
   const raw = await res.json();
   const entries = raw.cards.map(c => ({
     id: c.id,
+    domain: c.domain || 'Colorless',
     h: bytesToUint32Array(decodeBase64(c.h)),
     c: normalizeColor(decodeBase64(c.c)),
     g: normalizeGray(decodeBase64(c.g)),
   }));
-  cachedHashes = { version: raw.version, inset: raw.inset ?? 0.04, entries };
+  cachedHashes = {
+    version: raw.version,
+    inset: raw.inset ?? 0.04,
+    entries,
+    domainSignatures: raw.domainSignatures || {},
+  };
   return cachedHashes;
 }
 
@@ -203,16 +209,54 @@ export function computeFrameDescriptor(rgba, width, height) {
   };
 }
 
-export function matchCardFrame(hashDB, descriptor, cardDB) {
+// Classify the camera frame's domain by nearest precomputed domain color signature.
+// Returns { domain, margin } where margin = secondBestDistance - bestDistance.
+// A small margin means the domain is ambiguous and we should not pre-filter.
+export function classifyDomain(descriptorColor, domainSignatures) {
+  const signatures = domainSignatures || {};
+  const domains = Object.keys(signatures);
+  if (!domains.length) return { domain: null, margin: 0 };
+
+  let bestDomain = null;
+  let bestDist = Infinity;
+  let secondDist = Infinity;
+
+  for (const d of domains) {
+    const sig = signatures[d];
+    let dist = 0;
+    for (let k = 0; k < 48; k++) dist += Math.abs(descriptorColor[k] - sig[k]);
+    dist /= 48;
+    if (dist < bestDist) {
+      secondDist = bestDist;
+      bestDist = dist;
+      bestDomain = d;
+    } else if (dist < secondDist) {
+      secondDist = dist;
+    }
+  }
+
+  const margin = secondDist - bestDist;
+  return { domain: bestDomain, margin };
+}
+
+export function matchCardFrame(hashDB, descriptor, cardDB, domain) {
   if (!hashDB || !descriptor || !cardDB) return null;
-  const { entries } = hashDB;
+  const allEntries = hashDB.entries;
   const byId = new Map(cardDB.cards.map(c => [c.id, c]));
   const qH = descriptor.h;
   const qC = descriptor.c;
   const qG = descriptor.g;
 
-  // Stage 1: coarse score across all entries using dHash Hamming + brightness-normalized color L1
-  const coarse = new Array(entries.length);
+  // Domain pre-filter: when we're confident about the domain, restrict the
+  // coarse stage to only that domain's cards (~200 cards, cutting false matches).
+  // When domain is unknown or uncertain, search all cards (safety net).
+  const entries = domain && domain !== 'Colorless'
+    ? allEntries.filter(e => e.domain === domain)
+    : allEntries;
+  const searchEntries = entries.length ? entries : allEntries;
+
+  // Stage 1: coarse score across search entries using dHash Hamming + brightness-normalized color L1
+  const coarse = new Array(searchEntries.length);
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     let ham = 0;

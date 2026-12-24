@@ -1,6 +1,6 @@
 import { openCollectionDB, addCardToCollection, getCollection, getDecks, saveDeck, deleteDeck } from './db.js';
 import { loadCardDB, findCardByOcr, parseOcr } from './cards.js';
-import { loadCardHashes, computeFrameDescriptor, matchCardFrame } from './matcher.js';
+import { loadCardHashes, computeFrameDescriptor, matchCardFrame, classifyDomain } from './matcher.js';
 import { createEmptyDeck, exportDeckText, applyRuneSplit, normalizeCardName, MAX_COPIES_PER_NAME, RUNE_DECK_SIZE, BATTLEFIELD_COUNT } from './decks.js';
 import {
   renderCollection,
@@ -49,7 +49,7 @@ let lastAddedId = null;
 let lastAddedAt = 0;
 let ambiguousVisible = false;
 
-const SCAN_INTERVAL_MS = 330;
+const SCAN_INTERVAL_MS = 500;
 const DUPLICATE_COOLDOWN_MS = 5000;
 const REQUIRED_STREAK = 3;
 
@@ -57,6 +57,9 @@ const REQUIRED_STREAK = 3;
 const AUTO_ADD_CONFIDENCE = 0.80;
 const AUTO_ADD_MARGIN = 0.08;
 const AMBIGUOUS_CONFIDENCE = 0.66;
+
+// Domain pre-filter: if domain classification margin is below this, search all cards
+const DOMAIN_MARGIN_THRESHOLD = 0.15;
 
 const FRAME_W = 68;
 const FRAME_H = 96;
@@ -459,6 +462,17 @@ async function autoScanTick() {
       }
     }
 
+    // Classify domain once from a center-frame descriptor (safety net for
+    // real-world variation: if we're confident about the domain, restrict the
+    // search to that domain's cards; otherwise search all cards).
+    let scanDomain = null;
+    const classifyRgba = captureCardFrameRgba(1, 0, 0);
+    if (classifyRgba) {
+      const classifyDesc = computeFrameDescriptor(classifyRgba, FRAME_W, FRAME_H);
+      const { domain, margin } = classifyDomain(classifyDesc.c, hashDB.domainSignatures);
+      if (margin >= DOMAIN_MARGIN_THRESHOLD) scanDomain = domain;
+    }
+
     const scales = [0.9, 1.0, 1.1];
     const offsets = [[0, 0], [0, -0.1], [0, 0.1], [-0.1, 0], [0.1, 0]];
     let bestMatch = null;
@@ -467,7 +481,7 @@ async function autoScanTick() {
         const rgba = captureCardFrameRgba(scale, ox, oy);
         if (!rgba) continue;
         const descriptor = computeFrameDescriptor(rgba, FRAME_W, FRAME_H);
-        const match = matchCardFrame(hashDB, descriptor, cardDB);
+        const match = matchCardFrame(hashDB, descriptor, cardDB, scanDomain);
         if (match && (!bestMatch || match.best.confidence > bestMatch.best.confidence)) {
           bestMatch = match;
           // Confident enough — no need to keep searching crops/scales.
