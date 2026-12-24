@@ -61,7 +61,7 @@ export async function addCardToCollection(collection, card) {
   });
 }
 
-export async function removeCardFromCollection(cardId) {
+export async function removeCardFromCollection(collection, cardId) {
   const db = await getDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -76,7 +76,7 @@ export async function removeCardFromCollection(cardId) {
   });
 }
 
-export async function clearCollection() {
+export async function clearCollection(collection) {
   const db = await getDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');

@@ -42,7 +42,7 @@ export function renderCollection(coll, cdb) {
       <button class="row-remove" aria-label="Remove ${entry.name}" data-id="${id}">−</button>
     `;
     el.querySelector('.row-remove').addEventListener('click', async () => {
-      await removeCardFromCollection(id);
+      await removeCardFromCollection(collection, id);
       renderCollection(collection, cardDB);
     });
     list.appendChild(el);
