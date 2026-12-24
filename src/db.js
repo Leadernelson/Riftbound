@@ -43,21 +43,25 @@ export async function addCardToCollection(collection, card) {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
     const existingReq = store.get(card.id);
+    let updatedCount = 1;
     existingReq.onsuccess = () => {
       const existing = existingReq.result;
       if (existing) {
-        existing.count = (existing.count || 1) + 1;
+        updatedCount = (existing.count || 1) + 1;
+        existing.count = updatedCount;
         store.put(existing);
       } else {
-        store.add({ id: card.id, ...card, count: 1 });
+        store.add({ ...card, id: card.id, count: 1 });
       }
-      // also keep local array in sync
+    };
+    tx.oncomplete = () => {
       const local = collection.find(c => c.id === card.id);
-      if (local) local.count = (local.count || 1) + 1;
+      if (local) local.count = updatedCount;
       else collection.push({ ...card, count: 1 });
       resolve();
     };
-    existingReq.onerror = () => reject(existingReq.error);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });
 }
 
@@ -66,13 +70,29 @@ export async function removeCardFromCollection(collection, cardId) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.delete(cardId);
-    req.onsuccess = () => {
+    const existingReq = store.get(cardId);
+    let nextCount = 0;
+    existingReq.onsuccess = () => {
+      const existing = existingReq.result;
+      if (existing && (existing.count || 1) > 1) {
+        nextCount = existing.count - 1;
+        existing.count = nextCount;
+        store.put(existing);
+      } else {
+        nextCount = 0;
+        store.delete(cardId);
+      }
+    };
+    tx.oncomplete = () => {
       const i = collection.findIndex(c => c.id === cardId);
-      if (i >= 0) collection.splice(i, 1);
+      if (i >= 0) {
+        if (nextCount > 0) collection[i].count = nextCount;
+        else collection.splice(i, 1);
+      }
       resolve();
     };
-    req.onerror = () => reject(req.error);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });
 }
 
@@ -81,8 +101,9 @@ export async function clearCollection(collection) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.clear();
-    req.onsuccess = () => { collection.length = 0; resolve(); };
-    req.onerror = () => reject(req.error);
+    store.clear();
+    tx.oncomplete = () => { collection.length = 0; resolve(); };
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });
 }

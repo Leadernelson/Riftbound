@@ -33,17 +33,24 @@ export function renderCollection(coll, cdb) {
     const el = document.createElement('div');
     el.className = 'collection-row';
     el.innerHTML = `
-      <img class="row-img" src="${entry.image || '/placeholder.svg'}" alt="${entry.name}" loading="lazy" />
+      <img class="row-img" src="${escapeHtml(entry.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(entry.name)}" loading="lazy" />
       <div class="row-info">
         <div class="row-name">${escapeHtml(entry.name)}</div>
-        <div class="row-meta">${entry.set.toUpperCase()} · ${entry.number} · ${entry.type}</div>
+        <div class="row-meta">${escapeHtml(entry.set.toUpperCase())} · ${escapeHtml(entry.number)} · ${escapeHtml(entry.type)}</div>
       </div>
       <div class="row-count">x${entry.total}</div>
-      <button class="row-remove" aria-label="Remove ${entry.name}" data-id="${id}">−</button>
+      <button class="row-remove" type="button" aria-label="Remove one ${escapeHtml(entry.name)}" data-id="${escapeHtml(id)}">−</button>
     `;
-    el.querySelector('.row-remove').addEventListener('click', async () => {
-      await removeCardFromCollection(collection, id);
-      renderCollection(collection, cardDB);
+    const removeBtn = el.querySelector('.row-remove');
+    removeBtn.addEventListener('click', async () => {
+      removeBtn.disabled = true;
+      try {
+        await removeCardFromCollection(collection, id);
+        renderCollection(collection, cardDB);
+      } catch (e) {
+        console.error('Failed to remove card:', e);
+        removeBtn.disabled = false;
+      }
     });
     list.appendChild(el);
   }

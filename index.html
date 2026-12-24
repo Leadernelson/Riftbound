@@ -38,14 +38,16 @@
             <video id="scanner-video" playsinline autoplay muted></video>
             <canvas id="scanner-canvas" class="hidden"></canvas>
             <div class="frame-overlay">
-              <div class="corners"></div>
-              <p class="hint">Hold a card flat — set code and number at bottom left</p>
+              <div class="id-target" id="id-target">
+                <span class="id-target-label">Align card ID here (e.g. OGN · 030/298)</span>
+              </div>
+              <p class="hint">Hold card ~15 cm away so text stays sharp — tap screen to focus</p>
             </div>
-            <div class="scan-status" id="scan-status">Ready</div>
           </div>
+          <div class="scan-status" id="scan-status">Starting camera…</div>
+          <div class="scan-read" id="scan-read"></div>
           <div class="scan-actions">
-            <button class="btn primary" id="btn-scan">Scan card</button>
-            <button class="btn outline" id="btn-manual">Enter manually</button>
+            <button class="btn outline" id="btn-manual" type="button">Enter manually</button>
           </div>
           <div class="last-scan" id="last-scan"></div>
         </div>

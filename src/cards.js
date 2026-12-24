@@ -22,32 +22,108 @@ function buildIndex(cards) {
   return { cards, byCode, bySet };
 }
 
-// Parse OCR text like "OGN · 030/298" or "OGN-030/298" or "OGN 30"
-export function parseOcr(text) {
-  const m = text.match(/([A-Za-z]{2,4})\s*[·\-•:\s]\s*([A-Za-z0-9]+)\/?(\d*)/i);
-  if (!m) return null;
-  return {
-    set: m[1].toLowerCase(),
-    number: m[2],
-    setTotal: m[3] || null,
-    raw: m[0],
-  };
+function normalizeSetCode(raw, knownSets) {
+  const s = raw.toLowerCase();
+  if (!knownSets || knownSets.has(s)) return s;
+  // Common OCR substitutions for set codes (e.g. 0GN -> ogn, UN1 -> unl)
+  const fixed = s.replace(/0/g, 'o').replace(/1/g, 'l').replace(/5/g, 's');
+  if (knownSets.has(fixed)) return fixed;
+  return s;
+}
+
+function normalizeNumberDigits(num) {
+  // Fix common OCR digit confusions only in digit-like strings (keep trailing 'a' or 'sp'/'t' prefix)
+  const lower = num.toLowerCase();
+  const m = lower.match(/^(sp|t|r)?([0-9oilsb]+)([a-z]?)$/i);
+  if (!m) return lower;
+  const prefix = m[1] || '';
+  const digits = m[2].replace(/o/g, '0').replace(/[il]/g, '1').replace(/s/g, '5').replace(/b/g, '8');
+  const suffix = m[3] || '';
+  return `${prefix}${digits}${suffix}`;
+}
+
+// Parse OCR text like "OGN · 030/298", "OGN-030/298", "RAD SP1/005", "VEN 189*/166", "OGN 30"
+export function parseOcr(text, knownSets = null) {
+  const candidates = parseAllOcrCandidates(text, knownSets);
+  return candidates.length ? candidates[0] : null;
+}
+
+export function parseAllOcrCandidates(text, knownSets = null) {
+  if (!text) return [];
+  const cleaned = text.replace(/[\r\n]+/g, ' ');
+  const re = /([A-Za-z0-9]{3})\s*[·\-•_.:|\s]\s*([A-Za-z0-9]+)(?:\s*(\*)?\s*[\/\\|]?\s*(\d{2,3}))?/g;
+  const results = [];
+  let m;
+  while ((m = re.exec(cleaned)) !== null) {
+    const rawSet = m[1];
+    const set = normalizeSetCode(rawSet, knownSets);
+    if (knownSets && !knownSets.has(set)) continue;
+    const rawNum = m[2];
+    // Require at least one digit in the card number
+    if (!/[0-9oilsb]/i.test(rawNum)) continue;
+    const number = normalizeNumberDigits(rawNum);
+    const isStar = Boolean(m[3]);
+    const setTotal = m[4] ? normalizeNumberDigits(m[4]) : null;
+    results.push({ set, number, isStar, setTotal, raw: m[0].trim() });
+  }
+  // If knownSets was given and nothing matched, allow a fallback regex match
+  // only when knownSets wasn't provided (e.g. manual input validation)
+  return results;
 }
 
 export function findCardByOcr(cardDB, parsed) {
-  if (!parsed) return null;
-  // Exact match: set-number where number includes setTotal if known
-  if (parsed.setTotal) {
-    const exact = cardDB.byCode.get(`${parsed.set}-${parsed.number}-${parsed.setTotal}`);
+  if (!parsed || !cardDB) return null;
+  const set = parsed.set.toLowerCase();
+  const num = parsed.number.toLowerCase();
+  const total = parsed.setTotal ? parsed.setTotal.toLowerCase() : null;
+  const setCards = cardDB.bySet.get(set) || [];
+  if (!setCards.length) return null;
+
+  // Build padded version for numeric or numeric+suffix (e.g. "30" -> "030", "20a" -> "020a")
+  const numParts = num.match(/^(\d+)([a-z]?)$/);
+  const padded = numParts ? `${numParts[1].padStart(3, '0')}${numParts[2]}` : num;
+
+  // 1. Star variant match: e.g. 189-star-166
+  if (parsed.isStar && total) {
+    const star = cardDB.byCode.get(`${set}-${padded}-star-${total}`) ||
+      cardDB.byCode.get(`${set}-${num}-star-${total}`);
+    if (star) return star;
+  }
+
+  // 2. Exact match with set total: set-number-setTotal
+  if (total) {
+    const exact = cardDB.byCode.get(`${set}-${padded}-${total}`) ||
+      cardDB.byCode.get(`${set}-${num}-${total}`);
     if (exact) return exact;
   }
-  // Match set + cardNumber starting with parsed.number (handles "030" vs "030-298")
-  const setCards = cardDB.bySet.get(parsed.set) || [];
-  const padded = parsed.number.padStart(3, '0');
-  const exactNum = setCards.find(c => c.number === parsed.number || c.number === padded);
-  if (exactNum) return exactNum;
-  // Fallback: startsWith
-  return setCards.find(c => c.number.startsWith(parsed.number) || c.number.startsWith(padded));
+
+  // 3. Exact match without set total (e.g. "r01", "r01a", "t04", "sp1-005")
+  const exactNoTotal = cardDB.byCode.get(`${set}-${num}`) || cardDB.byCode.get(`${set}-${padded}`);
+  if (exactNoTotal) return exactNoTotal;
+
+  // 4. Match card number prefix before '-' (e.g. "030" matches "030-298", "020a" matches "020a-167")
+  const exactPrefix = setCards.find(c => {
+    const base = c.number.split('-')[0].toLowerCase();
+    return base === num || base === padded;
+  });
+  if (exactPrefix) return exactPrefix;
+
+  // 5. Fallback: SP cards like "sp1" -> "sp1-005"
+  return setCards.find(c => {
+    const lower = c.number.toLowerCase();
+    return lower.startsWith(`${num}-`) || lower.startsWith(`${padded}-`);
+  }) || null;
+}
+
+export function findCardFromOcrText(cardDB, text) {
+  if (!cardDB || !text) return { card: null, parsed: null };
+  const knownSets = new Set(cardDB.bySet.keys());
+  const candidates = parseAllOcrCandidates(text, knownSets);
+  for (const parsed of candidates) {
+    const card = findCardByOcr(cardDB, parsed);
+    if (card) return { card, parsed };
+  }
+  return { card: null, parsed: candidates[0] || null };
 }
 
 export function findCardById(cardDB, id) {
