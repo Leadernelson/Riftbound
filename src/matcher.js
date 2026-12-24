@@ -239,19 +239,28 @@ export function classifyDomain(descriptorColor, domainSignatures) {
   return { domain: bestDomain, margin };
 }
 
-export function matchCardFrame(hashDB, descriptor, cardDB, domain) {
+export function matchCardFrame(hashDB, descriptor, cardDB, domain, strictDomain = false) {
   if (!hashDB || !descriptor || !cardDB) return null;
-  const entries = hashDB.entries;
   const byId = new Map(cardDB.cards.map(c => [c.id, c]));
   const qH = descriptor.h;
   const qC = descriptor.c;
   const qG = descriptor.g;
 
-  // Domain pre-filter (soft): never eliminate cards — always search all 1,407
-  // so the correct card can never be locked out by a misclassified domain.
-  // Same-domain cards get a small confidence boost, others a small penalty.
-  const domainBoost = domain && domain !== 'Colorless' ? 1.12 : 1;
-  const domainPenalty = domain && domain !== 'Colorless' ? 0.92 : 1;
+  // Domain handling:
+  // - strictDomain (user explicitly picked a non-Colorless domain): restrict
+  //   the search to that domain. Safe because the domain is a user choice,
+  //   not an automatic guess, so a misclassification can't lock the real
+  //   card out.
+  // - otherwise (All, or auto-classified): always search every card and apply
+  //   a small soft boost/penalty so a wrong guess never eliminates the
+  //   correct card.
+  let entries = hashDB.entries;
+  if (strictDomain && domain && domain !== 'Colorless') {
+    const filtered = entries.filter(e => e.domain === domain);
+    if (filtered.length) entries = filtered;
+  }
+  const domainBoost = !strictDomain && domain && domain !== 'Colorless' ? 1.12 : 1;
+  const domainPenalty = !strictDomain && domain && domain !== 'Colorless' ? 0.92 : 1;
 
   // Stage 1: coarse score across all entries using dHash Hamming + brightness-normalized color L1
   const coarse = new Array(entries.length);
@@ -272,8 +281,9 @@ export function matchCardFrame(hashDB, descriptor, cardDB, domain) {
     const colorSim = Math.max(0, 1 - (colDiff / 48) / 0.8);
 
     let score = 0.50 * hashSim + 0.50 * colorSim;
-    if (e.domain === domain) score *= domainBoost;
-    else if (domain && domain !== 'Colorless') score *= domainPenalty;
+    if (!strictDomain && domain && domain !== 'Colorless') {
+      score *= e.domain === domain ? domainBoost : domainPenalty;
+    }
     coarse[i] = { idx: i, score, hashSim, colorSim };
   }
 

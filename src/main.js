@@ -42,21 +42,37 @@ let autoScanTimer = null;
 let scanBusy = false;
 let currentTab = 'scan';
 
-// Stability & cooldown state
-let candidateId = null;
-let candidateStreak = 0;
-let lastAddedId = null;
-let lastAddedAt = 0;
-let ambiguousVisible = false;
+// Scan state — nothing is added without an explicit proposition tap
+const DOMAINS = ['All', 'Calm', 'Fury', 'Body', 'Chaos', 'Mind', 'Order', 'Colorless'];
+const DOMAIN_STORAGE_KEY = 'riftbound-domain';
+const storedDomain = (() => {
+  try { return localStorage.getItem(DOMAIN_STORAGE_KEY); } catch (_) { return null; }
+})();
+let userDomain = DOMAINS.includes(storedDomain) && storedDomain !== 'All' ? storedDomain : 'All';
+
+let suppressedCardId = null;
+let suppressedAt = 0;
+let suppressHint = '';
+let suppressHideAll = false;
+let acceptingCard = false;
+let lastStatusMsg = '';
+
+function setStatusGuarded(msg, error = false) {
+  if (msg === lastStatusMsg && !error) return;
+  lastStatusMsg = msg;
+  setStatus(msg, error);
+}
+let lastPropositionKey = '';
+let lastStatusCardId = null;
+let currentBestCard = null;
+let currentBestConfidence = 0;
+let currentBestMargin = 1;
 
 const SCAN_INTERVAL_MS = 500;
-const DUPLICATE_COOLDOWN_MS = 5000;
-const REQUIRED_STREAK = 3;
+const SUPPRESS_MS = 5000;
 
-// Matching thresholds (tuned from blur/dark/bright/offset benchmark)
-const AUTO_ADD_CONFIDENCE = 0.80;
-const AUTO_ADD_MARGIN = 0.08;
-const AMBIGUOUS_CONFIDENCE = 0.66;
+// Propositions appear as soon as the best match clears this floor
+const PROPOSITION_CONFIDENCE = 0.50;
 
 // Domain pre-filter: if domain classification margin is below this, search all cards
 const DOMAIN_MARGIN_THRESHOLD = 0.15;
@@ -68,7 +84,10 @@ const video = document.getElementById('scanner-video');
 const canvas = document.getElementById('scanner-canvas');
 const viewfinder = document.getElementById('viewfinder');
 const cardFrame = document.getElementById('card-frame');
-const candidatesEl = document.getElementById('scan-candidates');
+const propositionsEl = document.getElementById('propositions');
+const propositionsRow = document.getElementById('propositions-row');
+const propsNoneBtn = document.getElementById('btn-props-none');
+const domainPillsEl = document.getElementById('domain-pills');
 const torchBtn = document.getElementById('btn-torch');
 const manualBtn = document.getElementById('btn-manual');
 const manualDialog = document.getElementById('manual-dialog');
@@ -111,12 +130,12 @@ function showTab(tabId) {
   });
   if (tabId === 'collection') {
     pauseAutoScanLoop();
-    hideCandidates();
+    hidePropositions();
     setTorch(false, false);
     renderCollection(collection, cardDB);
   } else if (tabId === 'decks') {
     pauseAutoScanLoop();
-    hideCandidates();
+    hidePropositions();
     setTorch(false, false);
     if (activeDeck) renderActiveDeckEditor();
     else showDecksListView();
@@ -130,48 +149,60 @@ navButtons.forEach(b => {
   b.addEventListener('click', () => showTab(b.dataset.tab));
 });
 
-// --- Candidate picker for close matches ---
+// --- Continuous propositions (explicit tap to add; no auto-add) ---
 
-function hideCandidates() {
-  ambiguousVisible = false;
-  if (candidatesEl) {
-    candidatesEl.classList.add('hidden');
-    candidatesEl.innerHTML = '';
+function hidePropositions() {
+  lastPropositionKey = '';
+  if (propositionsEl) {
+    propositionsEl.classList.add('hidden');
+    if (propositionsRow) propositionsRow.innerHTML = '';
   }
 }
 
-function showCandidates(candidates) {
-  if (!candidatesEl || !candidates?.length) return;
-  ambiguousVisible = true;
-  candidatesEl.classList.remove('hidden');
-  candidatesEl.innerHTML = `
-    <div class="scan-candidates-title">Close match — tap the right card</div>
-    <div class="scan-candidates-row"></div>
-  `;
-  const row = candidatesEl.querySelector('.scan-candidates-row');
-  for (const item of candidates) {
-    const c = item.card;
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'candidate-btn';
-    btn.innerHTML = `
-      <img src="${escapeHtml(c.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(c.name)}" />
-      <span class="candidate-name">${escapeHtml(c.name)}</span>
-      <span class="candidate-meta">${escapeHtml(c.set.toUpperCase())} · ${escapeHtml(c.number)}</span>
-    `;
-    btn.addEventListener('click', async () => {
-      await acceptCard(c);
-      hideCandidates();
-    });
-    row.appendChild(btn);
+function showPropositions(candidates, margin) {
+  if (!propositionsEl || !propositionsRow || !candidates?.length) return;
+  const key = candidates.map(c => c.card.id).join('|');
+  const hidden = propositionsEl.classList.contains('hidden');
+  // Re-render when the top-5 changes (so the right card can surface), but
+  // avoid rebuilding the DOM every tick when the candidates are identical.
+  if (key !== lastPropositionKey || hidden) {
+    lastPropositionKey = key;
+    propositionsRow.innerHTML = '';
+    for (const item of candidates) {
+      const c = item.card;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'candidate-btn proposition-btn';
+      btn.title = `${Math.round(item.confidence * 100)}% match`;
+      btn.innerHTML = `
+        <img src="${escapeHtml(c.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(c.name)}" />
+        <span class="candidate-name">${escapeHtml(c.name)}</span>
+        <span class="candidate-meta">${escapeHtml(c.set.toUpperCase())} · ${escapeHtml(c.number)}</span>
+      `;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (acceptingCard) return;
+        acceptingCard = true;
+        logScanEvent('proposition-tap', c, item.confidence, margin);
+        acceptCard(c)
+          .catch((err) => {
+            console.error('Could not add card:', err);
+            setStatus('Could not add that card', true);
+          })
+          .finally(() => { acceptingCard = false; });
+        hidePropositions();
+        suppressedCardId = c.id;
+        suppressedAt = Date.now();
+        suppressHideAll = false;
+        suppressHint = `Added ${c.name} — scan the next card`;
+      });
+      propositionsRow.appendChild(btn);
+    }
+    propositionsEl.classList.remove('hidden');
   }
 }
 
 async function acceptCard(card) {
-  lastAddedId = card.id;
-  lastAddedAt = Date.now();
-  candidateId = null;
-  candidateStreak = 0;
   await addCardToCollection(collection, card);
   showScanResult(card, `Added: ${card.name}`);
   setStatus(`Added ${card.name} — next card`);
@@ -291,7 +322,7 @@ function logScanEvent(outcome, card, confidence, margin) {
     if (!Array.isArray(events)) return;
     events.push({
       t: Date.now(),
-      outcome, // 'auto-add' | 'ambiguous' | 'rejected'
+      outcome, // 'domain-switch' | 'proposition-tap' | 'proposition-dismiss'
       card: card ? card.name : null,
       confidence: confidence != null ? Math.round(confidence * 100) : null,
       margin: margin != null ? Math.round(margin * 1000) / 1000 : null,
@@ -462,15 +493,21 @@ async function autoScanTick() {
       }
     }
 
-    // Classify domain once from a center-frame descriptor (safety net for
-    // real-world variation: if we're confident about the domain, restrict the
-    // search to that domain's cards; otherwise search all cards).
+    // Domain source: an explicit chip choice is strict (the user owns that
+    // decision). With "All" we fall back to automatic classification as a soft
+    // prior so a wrong guess can never lock the correct card out of the search.
     let scanDomain = null;
-    const classifyRgba = captureCardFrameRgba(1, 0, 0);
-    if (classifyRgba) {
-      const classifyDesc = computeFrameDescriptor(classifyRgba, FRAME_W, FRAME_H);
-      const { domain, margin } = classifyDomain(classifyDesc.c, hashDB.domainSignatures);
-      if (margin >= DOMAIN_MARGIN_THRESHOLD) scanDomain = domain;
+    let strictDomain = false;
+    if (userDomain !== 'All') {
+      scanDomain = userDomain;
+      strictDomain = userDomain !== 'Colorless';
+    } else {
+      const classifyRgba = captureCardFrameRgba(1, 0, 0);
+      if (classifyRgba) {
+        const classifyDesc = computeFrameDescriptor(classifyRgba, FRAME_W, FRAME_H);
+        const { domain, margin } = classifyDomain(classifyDesc.c, hashDB.domainSignatures);
+        if (margin >= DOMAIN_MARGIN_THRESHOLD) scanDomain = domain;
+      }
     }
 
     const scales = [0.9, 1.0, 1.1];
@@ -481,7 +518,7 @@ async function autoScanTick() {
         const rgba = captureCardFrameRgba(scale, ox, oy);
         if (!rgba) continue;
         const descriptor = computeFrameDescriptor(rgba, FRAME_W, FRAME_H);
-        const match = matchCardFrame(hashDB, descriptor, cardDB, scanDomain);
+        const match = matchCardFrame(hashDB, descriptor, cardDB, scanDomain, strictDomain);
         if (match && (!bestMatch || match.best.confidence > bestMatch.best.confidence)) {
           bestMatch = match;
           // Confident enough — no need to keep searching crops/scales.
@@ -491,6 +528,9 @@ async function autoScanTick() {
       if (bestMatch && bestMatch.best.confidence >= 0.95) break;
     }
     if (!bestMatch) {
+      hidePropositions();
+      lastStatusCardId = null;
+      setStatusGuarded('Hold a card inside the frame');
       scheduleNextAutoScan();
       return;
     }
@@ -498,49 +538,36 @@ async function autoScanTick() {
     const { best, second, topCandidates } = bestMatch;
     const margin = second ? best.confidence - second.confidence : 1;
     const now = Date.now();
-    const pct = Math.round(best.confidence * 100);
+    currentBestCard = best.card;
+    currentBestConfidence = best.confidence;
+    currentBestMargin = margin;
 
-    // Clear confident match
-    if (best.confidence >= AUTO_ADD_CONFIDENCE && margin >= AUTO_ADD_MARGIN) {
-      if (best.card.id === lastAddedId && now - lastAddedAt < DUPLICATE_COOLDOWN_MS) {
-        setStatus(`Already scanned ${best.card.name} — next card`);
-        candidateId = null;
-        candidateStreak = 0;
-        hideCandidates();
-      } else {
-        if (candidateId === best.card.id) {
-          candidateStreak++;
-        } else {
-          candidateId = best.card.id;
-          candidateStreak = 1;
-        }
-        if (candidateStreak >= REQUIRED_STREAK) {
-          hideCandidates();
-          logScanEvent('auto-add', best.card, best.confidence, margin);
-          await acceptCard(best.card);
-        } else {
-          setStatus(`Matching ${best.card.name} (${pct}%)…`);
-        }
-      }
-    } else if (best.confidence >= AMBIGUOUS_CONFIDENCE) {
-      // Close call between top candidates — let the user tap the right printing
-      if (!(best.card.id === lastAddedId && now - lastAddedAt < DUPLICATE_COOLDOWN_MS)) {
-        candidateStreak = 0;
-        // Always refresh the candidate picker so it shows the latest best match
-        // (previously only rendered once, so stale candidates never updated).
-        showCandidates(topCandidates);
-        if (candidateId !== best.card.id) {
-          logScanEvent('ambiguous', best.card, best.confidence, margin);
-          candidateId = best.card.id;
-        }
-        setStatus(`Close match (${pct}%) — tap below or hold steady`);
+    // After a tap or "None of these", suppress that card for a few seconds so
+    // it doesn't immediately reappear and invite a duplicate add. A tap keeps
+    // the other candidates visible; "None of these" hides the whole row.
+    const suppressionActive = !!suppressedCardId && now - suppressedAt < SUPPRESS_MS;
+    const bestSuppressed = suppressionActive && best.card.id === suppressedCardId;
+    const hideAll = bestSuppressed && suppressHideAll;
+    const candidates = suppressionActive
+      ? topCandidates.filter(c => c.card.id !== suppressedCardId)
+      : topCandidates;
+
+    if (best.confidence >= PROPOSITION_CONFIDENCE && candidates.length > 0 && !hideAll) {
+      showPropositions(candidates, margin);
+      const shown = candidates[0];
+      if (lastStatusCardId !== shown.card.id) {
+        lastStatusCardId = shown.card.id;
+        setStatusGuarded(`${Math.round(shown.confidence * 100)}% match — tap the right card`);
       }
     } else {
-      candidateId = null;
-      candidateStreak = 0;
-      if (ambiguousVisible) hideCandidates();
-      logScanEvent('rejected', best.card, best.confidence, margin);
-      setStatus('Hold a card inside the frame');
+      hidePropositions();
+      if (bestSuppressed) {
+        lastStatusCardId = null;
+        setStatusGuarded(suppressHint);
+      } else if (lastStatusCardId !== null) {
+        lastStatusCardId = null;
+        setStatusGuarded('Hold a card inside the frame');
+      }
     }
   } catch (e) {
     console.error('Auto-scan error:', e);
@@ -571,7 +598,7 @@ function pauseAutoScanLoop() {
 
 manualBtn.addEventListener('click', () => {
   pauseAutoScanLoop();
-  hideCandidates();
+  hidePropositions();
   manualInput.value = '';
   manualError.classList.add('hidden');
   manualDialog.showModal();
@@ -585,6 +612,57 @@ rescanBtn?.addEventListener('click', () => {
 manualDialog.addEventListener('close', () => {
   if (currentTab === 'scan') startAutoScanLoop();
 });
+
+// --- Domain chips (explicit filter, persisted across sessions) ---
+
+function applyDomainPills() {
+  if (!domainPillsEl) return;
+  domainPillsEl.querySelectorAll('.pill').forEach(pill => {
+    const active = pill.dataset.domain === userDomain;
+    pill.classList.toggle('active', active);
+    pill.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+
+function triggerImmediateScan() {
+  if (autoScanTimer) {
+    clearTimeout(autoScanTimer);
+    autoScanTimer = null;
+  }
+  if (autoScanLoopActive && currentTab === 'scan' && !scanBusy && !manualDialog.open && !document.hidden) {
+    autoScanTick();
+  } else {
+    scheduleNextAutoScan();
+  }
+}
+
+domainPillsEl?.querySelectorAll('.pill').forEach(pill => {
+  pill.addEventListener('click', () => {
+    const domain = pill.dataset.domain;
+    if (!DOMAINS.includes(domain) || domain === userDomain) return;
+    userDomain = domain;
+    try { localStorage.setItem(DOMAIN_STORAGE_KEY, domain); } catch (_) {}
+    applyDomainPills();
+    logScanEvent('domain-switch', null, null, null);
+    triggerImmediateScan();
+  });
+});
+
+propsNoneBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  logScanEvent('proposition-dismiss', currentBestCard, currentBestConfidence, currentBestMargin);
+  if (currentBestCard) {
+    suppressedCardId = currentBestCard.id;
+    suppressedAt = Date.now();
+    suppressHideAll = true;
+    suppressHint = 'None of these — keep scanning';
+  }
+  hidePropositions();
+  lastStatusCardId = null;
+  setStatus('None of these — keep scanning');
+});
+
+applyDomainPills();
 
 manualAdd.addEventListener('click', async () => {
   if (!cardDB) {

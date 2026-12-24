@@ -34,6 +34,17 @@
       <!-- Scan panel -->
       <section class="panel active" id="panel-scan">
         <div class="scan-card">
+          <!-- Domain filter chips -->
+          <div class="filter-pills" id="domain-pills">
+            <button class="pill active" type="button" data-domain="All" aria-pressed="true">All</button>
+            <button class="pill" type="button" data-domain="Calm" aria-pressed="false">Calm</button>
+            <button class="pill" type="button" data-domain="Fury" aria-pressed="false">Fury</button>
+            <button class="pill" type="button" data-domain="Body" aria-pressed="false">Body</button>
+            <button class="pill" type="button" data-domain="Chaos" aria-pressed="false">Chaos</button>
+            <button class="pill" type="button" data-domain="Mind" aria-pressed="false">Mind</button>
+            <button class="pill" type="button" data-domain="Order" aria-pressed="false">Order</button>
+            <button class="pill" type="button" data-domain="Colorless" aria-pressed="false">Colorless</button>
+          </div>
           <div class="viewfinder" id="viewfinder">
             <video id="scanner-video" playsinline autoplay muted></video>
             <canvas id="scanner-canvas" class="hidden"></canvas>
@@ -43,9 +54,16 @@
               </div>
               <p class="hint">Hold upright — scans automatically (tap to focus)</p>
             </div>
+            <!-- Candidate propositions overlay (continuous, updates every frame) -->
+            <div class="propositions hidden" id="propositions">
+              <div class="propositions-header">
+                <span class="propositions-title">Is this your card?</span>
+                <button class="btn outline btn-sm" id="btn-props-none" type="button" aria-label="None of these">None of these</button>
+              </div>
+              <div class="propositions-row" id="propositions-row" role="group" aria-label="Card propositions"></div>
+            </div>
           </div>
           <div class="scan-status" id="scan-status" aria-live="polite">Starting camera…</div>
-          <div class="scan-candidates hidden" id="scan-candidates"></div>
           <div class="scan-actions">
             <button class="btn outline torch-btn hidden" id="btn-torch" type="button" aria-pressed="false" aria-label="Toggle flash">Flash off</button>
             <button class="btn outline" id="btn-rescan" type="button">Rescan</button>
