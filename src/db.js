@@ -1,6 +1,7 @@
 const DB_NAME = 'RiftboundCollection';
 const STORE_NAME = 'collection';
-const DB_VERSION = 1;
+const DECKS_STORE = 'decks';
+const DB_VERSION = 2;
 
 let dbPromise = null;
 
@@ -13,6 +14,9 @@ function getDB() {
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
           store.createIndex('set', 'set', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(DECKS_STORE)) {
+          db.createObjectStore(DECKS_STORE, { keyPath: 'id' });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -103,6 +107,48 @@ export async function clearCollection(collection) {
     const store = tx.objectStore(STORE_NAME);
     store.clear();
     tx.oncomplete = () => { collection.length = 0; resolve(); };
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
+  });
+}
+
+// --- Decks CRUD ---
+
+export async function getDecks() {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DECKS_STORE, 'readonly');
+    const store = tx.objectStore(DECKS_STORE);
+    const req = store.getAll();
+    req.onsuccess = () => {
+      const rows = req.result || [];
+      rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      resolve(rows);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveDeck(deck) {
+  const db = await getDB();
+  const record = { ...deck, updatedAt: Date.now() };
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DECKS_STORE, 'readwrite');
+    const store = tx.objectStore(DECKS_STORE);
+    store.put(record);
+    tx.oncomplete = () => resolve(record);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
+  });
+}
+
+export async function deleteDeck(deckId) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DECKS_STORE, 'readwrite');
+    const store = tx.objectStore(DECKS_STORE);
+    store.delete(deckId);
+    tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });

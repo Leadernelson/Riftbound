@@ -1,12 +1,31 @@
-import { openCollectionDB, addCardToCollection, getCollection } from './db.js';
+import { openCollectionDB, addCardToCollection, getCollection, getDecks, saveDeck, deleteDeck } from './db.js';
 import { loadCardDB, findCardByOcr, parseOcr } from './cards.js';
 import { loadCardHashes, computeFrameDescriptor, matchCardFrame } from './matcher.js';
-import { rankDecksForCollection } from './decks.js';
-import { renderCollection, renderDecks, showScanResult, setStatus, escapeHtml } from './ui.js';
+import { createEmptyDeck, exportDeckText, normalizeCardName, MAX_COPIES_PER_NAME, RUNE_DECK_SIZE, BATTLEFIELD_COUNT } from './decks.js';
+import {
+  renderCollection,
+  renderDecksList,
+  renderDeckEditorSummary,
+  renderEditorDecklist,
+  renderCardBrowser,
+  showScanResult,
+  setStatus,
+  escapeHtml,
+} from './ui.js';
 
 let cardDB = null;
 let hashDB = null;
 let collection = []; // array of { ...card, count }
+let decks = [];
+let activeDeck = null;
+let saveDeckTimer = null;
+const browserState = {
+  type: 'Legend',
+  query: '',
+  ownedOnly: false,
+  limit: 60,
+};
+let editorTab = 'cards';
 let scannerActive = false;
 let videoStream = null;
 let videoTrack = null;
@@ -49,6 +68,21 @@ const manualCancel = document.getElementById('btn-manual-cancel');
 const manualAdd = document.getElementById('btn-manual-add');
 const manualError = document.getElementById('manual-error');
 
+// Deck builder elements
+const decksListView = document.getElementById('decks-list-view');
+const deckEditorView = document.getElementById('deck-editor-view');
+const newDeckBtn = document.getElementById('btn-new-deck');
+const editorBackBtn = document.getElementById('btn-editor-back');
+const editorNameInput = document.getElementById('editor-deck-name');
+const editorCopyBtn = document.getElementById('btn-editor-copy');
+const editorDeleteBtn = document.getElementById('btn-editor-delete');
+const editorCardsPane = document.getElementById('editor-cards-pane');
+const editorAddPane = document.getElementById('editor-add-pane');
+const editorTabBtns = document.querySelectorAll('[data-editor-tab]');
+const browserSearchInput = document.getElementById('browser-search');
+const browserOwnedCheckbox = document.getElementById('browser-owned-only');
+const browserTypePills = document.querySelectorAll('#browser-type-pills .pill');
+
 // Tab navigation
 const navButtons = document.querySelectorAll('.nav');
 const panels = document.querySelectorAll('.panel');
@@ -70,7 +104,8 @@ function showTab(tabId) {
     pauseAutoScanLoop();
     hideCandidates();
     setTorch(false, false);
-    renderDecks(rankDecksForCollection(collection, cardDB));
+    if (activeDeck) renderActiveDeckEditor();
+    else showDecksListView();
   } else if (tabId === 'scan') {
     if (torchEnabled && torchSupported) setTorch(true, false);
     startAutoScanLoop();
@@ -487,15 +522,211 @@ manualAdd.addEventListener('click', async () => {
   showTab('collection');
 });
 
+// --- Deck Builder ---
+
+function scheduleSaveActiveDeck() {
+  if (!activeDeck) return;
+  if (saveDeckTimer) clearTimeout(saveDeckTimer);
+  const deckSnapshot = activeDeck;
+  saveDeckTimer = setTimeout(async () => {
+    try {
+      const saved = await saveDeck(deckSnapshot);
+      const idx = decks.findIndex(d => d.id === saved.id);
+      if (idx >= 0) decks[idx] = saved;
+      else decks.unshift(saved);
+      decks.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    } catch (e) {
+      console.error('Failed to save deck:', e);
+    }
+  }, 180);
+}
+
+function showDecksListView() {
+  activeDeck = null;
+  deckEditorView.classList.add('hidden');
+  decksListView.classList.remove('hidden');
+  renderDecksList(decks, collection, cardDB, openDeckEditor);
+}
+
+function setEditorTab(tab) {
+  editorTab = tab;
+  editorTabBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.editorTab === tab));
+  editorCardsPane.classList.toggle('hidden', tab !== 'cards');
+  editorAddPane.classList.toggle('hidden', tab !== 'add');
+  if (activeDeck) {
+    if (tab === 'cards') renderEditorDecklist(activeDeck, collection, cardDB, handleDeckCardChange);
+    else renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+  }
+}
+
+function renderActiveDeckEditor() {
+  if (!activeDeck || !cardDB) return;
+  editorNameInput.value = activeDeck.name || '';
+  renderDeckEditorSummary(activeDeck, collection, cardDB);
+  renderEditorDecklist(activeDeck, collection, cardDB, handleDeckCardChange);
+  if (editorTab === 'add') {
+    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+  }
+}
+
+function openDeckEditor(deckId) {
+  const found = decks.find(d => d.id === deckId);
+  if (!found) return;
+  activeDeck = structuredClone ? structuredClone(found) : JSON.parse(JSON.stringify(found));
+  decksListView.classList.add('hidden');
+  deckEditorView.classList.remove('hidden');
+  browserState.type = activeDeck.legendId ? 'Unit' : 'Legend';
+  browserState.query = '';
+  browserState.limit = 60;
+  browserSearchInput.value = '';
+  browserTypePills.forEach(p => p.classList.toggle('active', p.dataset.type === browserState.type));
+  setEditorTab(activeDeck.legendId ? 'cards' : 'add');
+  renderActiveDeckEditor();
+}
+
+function handleShowMoreCards() {
+  browserState.limit += 60;
+  if (activeDeck) {
+    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+  }
+}
+
+function handleDeckCardChange(card, slot, delta) {
+  if (!activeDeck || !card) return;
+  if (slot === 'legend') {
+    activeDeck.legendId = delta > 0 ? card.id : null;
+  } else if (slot === 'rune') {
+    activeDeck.runeDeck = activeDeck.runeDeck || {};
+    const cur = activeDeck.runeDeck[card.id] || 0;
+    const total = Object.values(activeDeck.runeDeck).reduce((s, n) => s + (n || 0), 0);
+    if (delta > 0 && total < RUNE_DECK_SIZE) {
+      activeDeck.runeDeck[card.id] = cur + 1;
+    } else if (delta < 0) {
+      const next = cur - 1;
+      if (next > 0) activeDeck.runeDeck[card.id] = next;
+      else delete activeDeck.runeDeck[card.id];
+    }
+  } else if (slot === 'battlefield') {
+    activeDeck.battlefields = activeDeck.battlefields || [];
+    if (delta > 0 && !activeDeck.battlefields.includes(card.id) && activeDeck.battlefields.length < BATTLEFIELD_COUNT) {
+      activeDeck.battlefields.push(card.id);
+    } else if (delta < 0) {
+      activeDeck.battlefields = activeDeck.battlefields.filter(id => id !== card.id);
+    }
+  } else {
+    activeDeck.mainDeck = activeDeck.mainDeck || {};
+    const cur = activeDeck.mainDeck[card.id] || 0;
+    if (delta > 0) {
+      const targetName = normalizeCardName(card.name);
+      const totalNameCopies = Object.entries(activeDeck.mainDeck).reduce((sum, [id, q]) => {
+        const c = cardDB.cards.find(x => x.id === id);
+        return sum + (c && normalizeCardName(c.name) === targetName ? (q || 0) : 0);
+      }, 0);
+      if (totalNameCopies < MAX_COPIES_PER_NAME) {
+        activeDeck.mainDeck[card.id] = cur + 1;
+      }
+    } else if (delta < 0) {
+      const next = cur - 1;
+      if (next > 0) activeDeck.mainDeck[card.id] = next;
+      else delete activeDeck.mainDeck[card.id];
+    }
+  }
+
+  scheduleSaveActiveDeck();
+  renderActiveDeckEditor();
+}
+
+newDeckBtn?.addEventListener('click', async () => {
+  const deck = createEmptyDeck(`Deck ${decks.length + 1}`);
+  const saved = await saveDeck(deck);
+  decks.unshift(saved);
+  openDeckEditor(saved.id);
+});
+
+editorBackBtn?.addEventListener('click', async () => {
+  if (saveDeckTimer && activeDeck) {
+    clearTimeout(saveDeckTimer);
+    saveDeckTimer = null;
+    const saved = await saveDeck(activeDeck);
+    const idx = decks.findIndex(d => d.id === saved.id);
+    if (idx >= 0) decks[idx] = saved;
+    else decks.unshift(saved);
+  }
+  showDecksListView();
+});
+
+editorNameInput?.addEventListener('input', () => {
+  if (!activeDeck) return;
+  activeDeck.name = editorNameInput.value.trim() || 'Untitled Deck';
+  scheduleSaveActiveDeck();
+});
+
+editorCopyBtn?.addEventListener('click', async () => {
+  if (!activeDeck || !cardDB) return;
+  const text = exportDeckText(activeDeck, cardDB);
+  try {
+    await navigator.clipboard.writeText(text);
+    editorCopyBtn.textContent = 'Copied!';
+    setTimeout(() => { editorCopyBtn.textContent = 'Copy'; }, 1500);
+  } catch (_) {
+    prompt('Copy deck list:', text);
+  }
+});
+
+editorDeleteBtn?.addEventListener('click', async () => {
+  if (!activeDeck) return;
+  if (!confirm(`Delete "${activeDeck.name || 'this deck'}"?`)) return;
+  if (saveDeckTimer) {
+    clearTimeout(saveDeckTimer);
+    saveDeckTimer = null;
+  }
+  const id = activeDeck.id;
+  await deleteDeck(id);
+  decks = decks.filter(d => d.id !== id);
+  showDecksListView();
+});
+
+editorTabBtns.forEach(btn => {
+  btn.addEventListener('click', () => setEditorTab(btn.dataset.editorTab));
+});
+
+browserSearchInput?.addEventListener('input', () => {
+  browserState.query = browserSearchInput.value;
+  browserState.limit = 60;
+  if (activeDeck) {
+    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+  }
+});
+
+browserOwnedCheckbox?.addEventListener('change', () => {
+  browserState.ownedOnly = browserOwnedCheckbox.checked;
+  browserState.limit = 60;
+  if (activeDeck) {
+    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+  }
+});
+
+browserTypePills.forEach(pill => {
+  pill.addEventListener('click', () => {
+    browserState.type = pill.dataset.type;
+    browserState.limit = 60;
+    browserTypePills.forEach(p => p.classList.toggle('active', p === pill));
+    if (activeDeck) {
+      renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+    }
+  });
+});
+
 // --- Init & Lifecycle ---
 
 async function init() {
   setStatus('Loading card database…');
   await openCollectionDB();
-  [cardDB, hashDB, collection] = await Promise.all([
+  [cardDB, hashDB, collection, decks] = await Promise.all([
     loadCardDB(),
     loadCardHashes(),
     getCollection(),
+    getDecks(),
   ]);
   setStatus(`Ready (${cardDB.cards.length} cards, ${collection.length} owned)`);
   const ok = await startCamera();
