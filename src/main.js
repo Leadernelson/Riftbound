@@ -7,6 +7,8 @@ let cardDB = null;
 let collection = []; // array of { card, count }
 let scannerActive = false;
 let videoStream = null;
+let tesseractReady = false;
+let tesseractPromise = null;
 
 const video = document.getElementById('scanner-video');
 const canvas = document.getElementById('scanner-canvas');
@@ -41,7 +43,7 @@ navButtons.forEach(b => {
 // --- Camera / OCR ---
 
 async function startCamera() {
-  if (scannerActive) return;
+  if (scannerActive) return Promise.resolve();
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'environment', width: { ideal: 1280 } },
@@ -74,22 +76,35 @@ async function captureFrame() {
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
-  // Crop bottom strip where collector number lives (bottom ~22%)
-  const cropH = Math.round(h * 0.24);
+  // Crop bottom strip where collector number lives (bottom ~24%)
+  const cropH = Math.round(h * 0.26);
   ctx.drawImage(video, 0, h - cropH, w, cropH, 0, 0, w, cropH);
   return canvas.toDataURL('image/jpeg', 0.85);
 }
 
+async function ensureTesseract() {
+  if (tesseractReady) return;
+  if (!tesseractPromise) {
+    tesseractPromise = (async () => {
+      const { Tesseract } = await import('tesseract.js');
+      const worker = await Tesseract.createWorker('eng');
+      await worker.setParameters({ tessedit_pageseg_mode: 6 }); // single block of text
+      tesseractReady = true;
+      return worker;
+    })();
+  }
+  return tesseractPromise;
+}
+
 async function runOcr(imageUrl) {
-  const { Tesseract } = await import('tesseract.js');
-  const { data } = await Tesseract.recognize(imageUrl, 'eng', {
-    logger: m => { if (m.status === 'recognizing text') setStatus('Reading...'); },
-  });
+  const worker = await ensureTesseract();
+  setStatus('Reading card…');
+  const { data } = await worker.recognize(imageUrl);
   return data.text;
 }
 
 function parseOcr(text) {
-  // Matches: OGN · 030/298, OGN-030/298, unl t01, OGN 30
+  // Matches: OGN · 030/298, OGN-030/298, unl t01, OGN 30, RAD 68, RAD SP4
   const m = text.match(/([A-Za-z]{2,4})\s*[·\-•:\s]\s*([A-Za-z0-9]+)\/?(\d*)/i);
   if (!m) return null;
   return {
@@ -105,11 +120,12 @@ async function handleScan() {
     setStatus('Loading card database…', true);
     return;
   }
-  startCamera();
+  await startCamera();
+  if (!scannerActive) return;
   setStatus('Scanning…');
   try {
     const img = await captureFrame();
-    if (!img) throw new Error('No frame');
+    if (!img) throw new Error('No frame — camera may still be starting. Try again.');
     const text = await runOcr(img);
     const parsed = parseOcr(text);
     setStatus('Ready');
@@ -171,6 +187,8 @@ async function init() {
   cardDB = await loadCardDB();
   collection = await getCollection();
   setStatus(`Ready (${cardDB.length} cards, ${collection.length} owned)`);
+  // Pre-load OCR worker in the background so the first scan is fast
+  ensureTesseract().catch(() => {});
   startCamera();
   showTab('scan');
 }
