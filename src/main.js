@@ -526,9 +526,12 @@ async function autoScanTick() {
       // Close call between top candidates — let the user tap the right printing
       if (!(best.card.id === lastAddedId && now - lastAddedAt < DUPLICATE_COOLDOWN_MS)) {
         candidateStreak = 0;
-        if (!ambiguousVisible) {
+        // Always refresh the candidate picker so it shows the latest best match
+        // (previously only rendered once, so stale candidates never updated).
+        showCandidates(topCandidates);
+        if (candidateId !== best.card.id) {
           logScanEvent('ambiguous', best.card, best.confidence, margin);
-          showCandidates(topCandidates);
+          candidateId = best.card.id;
         }
         setStatus(`Close match (${pct}%) — tap below or hold steady`);
       }

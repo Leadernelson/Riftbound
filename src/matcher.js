@@ -241,22 +241,20 @@ export function classifyDomain(descriptorColor, domainSignatures) {
 
 export function matchCardFrame(hashDB, descriptor, cardDB, domain) {
   if (!hashDB || !descriptor || !cardDB) return null;
-  const allEntries = hashDB.entries;
+  const entries = hashDB.entries;
   const byId = new Map(cardDB.cards.map(c => [c.id, c]));
   const qH = descriptor.h;
   const qC = descriptor.c;
   const qG = descriptor.g;
 
-  // Domain pre-filter: when we're confident about the domain, restrict the
-  // coarse stage to only that domain's cards (~200 cards, cutting false matches).
-  // When domain is unknown or uncertain, search all cards (safety net).
-  const entries = domain && domain !== 'Colorless'
-    ? allEntries.filter(e => e.domain === domain)
-    : allEntries;
-  const searchEntries = entries.length ? entries : allEntries;
+  // Domain pre-filter (soft): never eliminate cards — always search all 1,407
+  // so the correct card can never be locked out by a misclassified domain.
+  // Same-domain cards get a small confidence boost, others a small penalty.
+  const domainBoost = domain && domain !== 'Colorless' ? 1.12 : 1;
+  const domainPenalty = domain && domain !== 'Colorless' ? 0.92 : 1;
 
-  // Stage 1: coarse score across search entries using dHash Hamming + brightness-normalized color L1
-  const coarse = new Array(searchEntries.length);
+  // Stage 1: coarse score across all entries using dHash Hamming + brightness-normalized color L1
+  const coarse = new Array(entries.length);
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     let ham = 0;
@@ -273,7 +271,9 @@ export function matchCardFrame(hashDB, descriptor, cardDB, domain) {
     // Typical same-card diff is < 0.22 per channel; clamp into 0..1 similarity
     const colorSim = Math.max(0, 1 - (colDiff / 48) / 0.8);
 
-    const score = 0.50 * hashSim + 0.50 * colorSim;
+    let score = 0.50 * hashSim + 0.50 * colorSim;
+    if (e.domain === domain) score *= domainBoost;
+    else if (domain && domain !== 'Colorless') score *= domainPenalty;
     coarse[i] = { idx: i, score, hashSim, colorSim };
   }
 
