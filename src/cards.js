@@ -2,8 +2,9 @@ let cached = null;
 
 export async function loadCardDB() {
   if (cached) return cached;
-  const res = await fetch('/data/cards.json');
-  if (!res.ok) throw new Error(`Failed to load card DB: ${res.status}`);
+  const base = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL) || '/';
+  const res = await fetch(`${base}data/cards.json`);
+  if (!res.ok) throw new Error(`Failed to load card DB: ${res.status} ${res.statusText}`);
   const cards = await res.json();
   cached = buildIndex(cards);
   return cached;

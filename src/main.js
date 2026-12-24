@@ -139,6 +139,11 @@ manualBtn.addEventListener('click', () => {
 });
 manualCancel.addEventListener('click', () => manualDialog.close());
 manualAdd.addEventListener('click', async () => {
+  if (!cardDB) {
+    manualError.textContent = 'Card database still loading — try again in a moment.';
+    manualError.classList.remove('hidden');
+    return;
+  }
   const raw = manualInput.value.trim();
   if (!raw) return;
   const parsed = parseOcr(raw);
