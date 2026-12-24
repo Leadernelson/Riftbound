@@ -8,27 +8,41 @@ A lightweight, offline-first Progressive Web App (PWA) for scanning physical **R
 
 ## Features
 
-- **Automatic visual card scanner** — Hold a Riftbound card upright inside the `63:88` frame and it matches automatically in milliseconds using precomputed perceptual fingerprints across all **1,407** official card images (no scan button, no OCR, no backend required).
+- **Continuous visual card scanner** — Hold a Riftbound card upright inside the `63:88` viewfinder and it matches continuously against precomputed perceptual fingerprints for all **1,407** official cards. There is no per-card scan tap and no camera OCR; **Rescan** just refreshes the loop.
+- **Explicit propositions, never auto-add** — When the best match reaches 50% confidence, up to five cards are offered: one emphasized primary plus a compact row of alternatives. Each chip shows the card's **Might (M)** and **Power (P)**. Tap a chip to add it; the scan panel stays open.
+- **Stable, non-jumping list** — The list only changes when a challenger beats the current primary by 5% and holds that lead for ~1.5 s (3 ticks), with both at or above 50%. While the raw match is still moving, the current list stays visible with a subtle "Hold steady — scanning" hint. If no confident candidate persists for ~3 s, the list clears.
+- **No instant return after an action** — After tapping a card or choosing **None of these**, the row hides and blocks the previous list until a *different* card becomes the confident best (and stabilizes the same way). This keeps a wrong or duplicate list from immediately reappearing.
+- **Color-coded domain filter** — Domain chips above the viewfinder (default **All**, persisted in localStorage) use color instead of names: Calm green, Fury red, Body orange, Chaos purple, Mind blue, Order yellow, Colorless slate. An explicit non-Colorless domain filters strictly; All uses a soft auto-classification boost/penalty so a wrong guess can't lock the correct card out; explicit Colorless is non-strict with no hard filter. Changing domain resets the sticky list and shows the new domain's candidates immediately.
 - **Blur & lighting tolerant** — Works offline even with soft phone focus, uneven lighting, or slight framing offset using a combined **256-bit dHash**, brightness-normalized **4×4 RGB color grid**, and **8×8 grayscale NCC** re-ranking.
-- **Smart confirmation** — Requires 2 consecutive stable frames before auto-adding (with a 3.5 s duplicate cooldown). If two printings are very close, shows a quick **3-card tap picker** instead of guessing.
 - **Camera resilience** — Requests continuous autofocus, supports tap-to-focus, and automatically restarts the camera stream after locking your phone screen.
 - **Manual entry fallback** — Add cards by set code and number (e.g. `OGN 30` or `OGN-030/298`).
-- **Local collection management** — Stored privately in your browser's IndexedDB with copy counts (`x1`, `x2`, …) and one-tap decrement/remove.
-- **Deck matching** — Ranks decks by completeness and highlights which cards are missing.
-- **Offline-ready PWA** — Tiny **~20 kB** JS bundle (~7.6 kB gzipped) with Workbox precaching for instant reloads and offline use.
+- **Local collection management** — Stored privately in your browser's IndexedDB with copy counts (`x1`, `x2`, …) and one-tap removal of a copy.
+- **Deck builder & legality** — Build a main deck (40), 12 runes, and 3 battlefields around a Legend. The editor enforces max 3 copies per card name, domain restrictions, and slot counts, and flags incomplete or illegal decks.
+- **Deck matching** — Shows each deck's completeness and highlights which cards and copies are missing from your collection.
+- **Offline-ready PWA** — Small app assets (≈44 kB JS / ≈16 kB CSS, ≈19 kB gzipped combined) with Workbox precaching for instant reloads and offline use.
 
 ---
 
 ## How the Scanner Works
 
-Instead of slow, fragile browser OCR, every card in `public/data/cards.json` is pre-hashed once at build time (`scripts/build-card-hashes.mjs`) into `public/data/card-hashes.json` (**327 KB**):
+Instead of slow, fragile browser OCR, every card in `public/data/cards.json` is pre-hashed once at build time (`scripts/build-card-hashes.mjs`) into `public/data/card-hashes.json` (≈356 KB):
 
 1. Crops 4% off each edge to ignore rounded outer-border jitter.
 2. Computes a **256-bit dHash** (`17×16` grayscale horizontal gradient bits).
 3. Computes a **4×4 average RGB color grid** (brightness-normalized at match time).
-4. Computes an **8×8 grayscale vector** for fast **Normalized Cross-Correlation (NCC)** re-ranking of the top 30 candidates.
+4. Computes an **8×8 grayscale vector** for fast **Normalized Cross-Correlation (NCC)** re-ranking of the top 60 candidates.
 
-On your phone, each camera frame is cropped to the viewfinder rectangle and matched against all 1,407 entries in plain JavaScript in a few milliseconds.
+On your phone, each scan tick captures 15 crops (3 scales × 5 framing offsets) of the viewfinder, matches them in plain JavaScript against all 1,407 cards, and keeps the best result. Ticks run every 500 ms.
+
+### Continuous propositions & stability
+
+The scanner shows candidates instead of guessing:
+
+- At ≥ 0.50 best confidence, the top 5 cards become proposition chips (primary first, with M/P stats).
+- The list only changes when a challenger outranks the current primary by ≥ 0.05 and persists for 3 ticks (~1.5 s), with both at ≥ 0.50. Smaller or fleeting changes leave the frozen list in place with a "Hold steady — scanning" hint.
+- If no confident candidate persists for ~3 s, the list clears.
+- Tapping a chip adds that card and blocks the whole previous list until a different card becomes the confident best (then it must stabilize the same way). **None of these** blocks the current list. This prevents the same wrong candidates from immediately returning.
+- Changing domain resets the sticky state and immediately shows the new domain's candidates.
 
 ---
 
@@ -68,6 +82,13 @@ npm run fetch-cards
 npm run build-hashes
 ```
 
+### Checks
+
+```bash
+# Matcher benchmark: top-1/top-3/top-5 accuracy over a 200-card sample
+npm run benchmark-match
+```
+
 ---
 
 ## Project Structure
@@ -77,17 +98,18 @@ npm run build-hashes
 ├── public/
 │   ├── data/
 │   │   ├── cards.json            # 1,407 official Riftbound cards
-│   │   └── card-hashes.json      # Precomputed visual fingerprints (327 KB)
+│   │   └── card-hashes.json      # Precomputed visual fingerprints (≈356 KB)
 │   └── manifest.json             # PWA manifest
 ├── scripts/
 │   ├── fetch-cards.mjs           # Card database scraper/updater
-│   └── build-card-hashes.mjs     # Perceptual hash generator (uses sharp)
+│   ├── build-card-hashes.mjs     # Perceptual hash generator (uses sharp)
+│   └── benchmark-match.mjs       # Matcher accuracy benchmark (200 cards)
 └── src/
-    ├── main.js                   # Camera lifecycle, auto-scan loop, stability gate
+    ├── main.js                   # Camera lifecycle, auto-scan loop, sticky propositions
     ├── matcher.js                # Client-side visual descriptor & nearest-neighbor matcher
     ├── cards.js                  # Card DB loader & manual code parser
     ├── db.js                     # IndexedDB collection CRUD
-    ├── decks.js                  # Deck definitions & completeness ranking
+    ├── decks.js                  # Deck definitions, legality & completeness ranking
     ├── ui.js                     # Collection, deck, and scan-result rendering
     └── style.css                 # Mobile-first dark theme
 ```
@@ -98,17 +120,15 @@ npm run build-hashes
 
 ### Near Term
 - [ ] **Real meta deck lists** — Replace the embedded sample decks in `src/decks.js` with live/curated meta decks from `riftdecks.com`.
-- [ ] **Full deck legality validation** — Enforce main deck size (40+), rune deck size (12), domain restrictions, and max 3 copies per card name using `cardDB`.
-- [ ] **Collection search & filters** — Filter owned cards by name, set, domain, type, and rarity; add `+` button alongside `−` for quick quantity edits.
+- [ ] **Collection search & filters** — Filter the My Collection tab by name, set, domain, type, and rarity; add a `+` button alongside `−` for quick quantity edits.
 - [ ] **Import / export collection** — Backup and restore your collection as JSON or CSV so data isn't tied to a single browser.
 
 ### Scanner Improvements
 - [ ] **Batch / rapid scan feedback** — Subtle audio chime or haptic vibration (`navigator.vibrate`) when a card is added.
 - [ ] **Foil & glare handling** — Benchmark and tune descriptors on real foil/sleeved cards photographed at slight angles.
-- [ ] **Live deck-detail view** — Tap a deck in the **Decks** tab to inspect owned vs. missing cards with card art and copy counts.
 
 ### Longer Term
-- [ ] **Custom deck builder** — Create, save, and share your own decks directly inside the app.
+- [ ] **Share custom decks** — Share built decks via copied/exportable text and re-import them.
 - [ ] **Wishlist / shopping list** — Generate a combined missing-cards list across multiple target decks.
 - [ ] **Automated set updates** — Run `fetch-cards` and `build-hashes` via a scheduled GitHub Action whenever new Riftbound sets release.
 
