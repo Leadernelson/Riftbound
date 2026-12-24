@@ -567,7 +567,10 @@ function showLegendPicker(mode = 'new') {
   legendPickerState.query = '';
   legendPickerState.domain = 'All';
   legendSearchInput.value = '';
-  legendDomainPills.forEach(p => p.classList.toggle('active', p.dataset.domain === 'All'));
+  legendDomainPills.forEach(p => {
+    p.classList.toggle('active', p.dataset.domain === 'All');
+    p.setAttribute('aria-pressed', p.dataset.domain === 'All' ? 'true' : 'false');
+  });
   renderLegendGrid(collection, cardDB, legendPickerState, activeDeck?.legendId || null, handlePickLegend);
 }
 
@@ -620,11 +623,28 @@ function setEditorTab(tab) {
 
 function renderActiveDeckEditor() {
   if (!activeDeck || !cardDB) return;
+  const panes = [
+    document.getElementById('editor-cards-pane'),
+    document.getElementById('editor-add-pane'),
+  ];
+  const active = document.activeElement;
+  const activeLabel = active && panes.some((p) => p && p.contains(active))
+    ? active.getAttribute('aria-label')
+    : null;
   editorNameInput.value = activeDeck.name || '';
   renderDeckEditorSummary(activeDeck, collection, cardDB, jumpToSlot);
   renderEditorDecklist(activeDeck, collection, cardDB, handleDeckCardChange, jumpToSlot);
   if (editorTab === 'add') {
     renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
+  }
+  if (activeLabel) {
+    let target = null;
+    for (const p of panes) {
+      if (!p) continue;
+      target = [...p.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === activeLabel);
+      if (target) break;
+    }
+    if (target) target.focus();
   }
 }
 
@@ -639,7 +659,10 @@ function openDeckEditor(deckId, initialTab = 'cards', initialType = 'All') {
   browserState.query = '';
   browserState.limit = 60;
   browserSearchInput.value = '';
-  browserTypePills.forEach(p => p.classList.toggle('active', p.dataset.type === browserState.type));
+  browserTypePills.forEach(p => {
+    p.classList.toggle('active', p.dataset.type === browserState.type);
+    p.setAttribute('aria-pressed', p.dataset.type === browserState.type ? 'true' : 'false');
+  });
   setEditorTab(initialTab);
   renderActiveDeckEditor();
 }
@@ -719,7 +742,10 @@ legendSearchInput?.addEventListener('input', () => {
 legendDomainPills.forEach(pill => {
   pill.addEventListener('click', () => {
     legendPickerState.domain = pill.dataset.domain;
-    legendDomainPills.forEach(p => p.classList.toggle('active', p === pill));
+    legendDomainPills.forEach(p => {
+      p.classList.toggle('active', p === pill);
+      p.setAttribute('aria-pressed', p === pill ? 'true' : 'false');
+    });
     renderLegendGrid(collection, cardDB, legendPickerState, activeDeck?.legendId || null, handlePickLegend);
   });
 });
@@ -791,7 +817,10 @@ browserTypePills.forEach(pill => {
   pill.addEventListener('click', () => {
     browserState.type = pill.dataset.type;
     browserState.limit = 60;
-    browserTypePills.forEach(p => p.classList.toggle('active', p === pill));
+    browserTypePills.forEach(p => {
+      p.classList.toggle('active', p === pill);
+      p.setAttribute('aria-pressed', p === pill ? 'true' : 'false');
+    });
     if (activeDeck) {
       renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
     }

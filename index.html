@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0b1120" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -44,13 +44,13 @@
               <p class="hint">Hold upright — scans automatically (tap to focus)</p>
             </div>
           </div>
-          <div class="scan-status" id="scan-status">Starting camera…</div>
+          <div class="scan-status" id="scan-status" aria-live="polite">Starting camera…</div>
           <div class="scan-candidates hidden" id="scan-candidates"></div>
           <div class="scan-actions">
             <button class="btn outline torch-btn hidden" id="btn-torch" type="button" aria-pressed="false" aria-label="Toggle flash">Flash off</button>
             <button class="btn outline" id="btn-manual" type="button">Enter manually</button>
           </div>
-          <div class="last-scan" id="last-scan"></div>
+          <div class="last-scan" id="last-scan" aria-live="polite"></div>
         </div>
       </section>
 
@@ -106,13 +106,13 @@
             <button class="btn outline btn-sm" id="btn-editor-back" type="button">← Back</button>
             <input type="text" id="editor-deck-name" class="editor-name-input" placeholder="Deck name" maxlength="60" />
             <button class="btn outline btn-sm" id="btn-editor-copy" type="button" title="Copy deck list">Copy</button>
-            <button class="btn outline btn-sm danger-btn" id="btn-editor-delete" type="button" title="Delete deck">Del</button>
+            <button class="btn outline btn-sm danger-btn" id="btn-editor-delete" type="button" title="Delete deck">Delete</button>
           </div>
 
           <div class="slot-chips" id="editor-summary"></div>
           <div class="editor-errors hidden" id="editor-errors"></div>
 
-          <div class="segmented" role="tablist">
+          <div class="segmented">
             <button class="seg-btn active" id="tab-editor-add" type="button" data-editor-tab="add">Add cards</button>
             <button class="seg-btn" id="tab-editor-cards" type="button" data-editor-tab="cards">Decklist</button>
           </div>
@@ -148,13 +148,14 @@
   <dialog id="manual-dialog" class="modal">
     <div class="modal-inner">
       <h3>Add card manually</h3>
+      <label for="manual-input">Card code</label>
       <p class="hint">Example: OGN 30 or OGN-030/298</p>
-      <input type="text" id="manual-input" placeholder="OGN 030" autocomplete="off" />
+      <input type="text" id="manual-input" placeholder="OGN 030" autocomplete="off" aria-describedby="manual-error" />
       <div class="modal-actions">
         <button class="btn outline" id="btn-manual-cancel">Cancel</button>
         <button class="btn primary" id="btn-manual-add">Add</button>
       </div>
-      <p id="manual-error" class="error hidden"></p>
+      <p id="manual-error" class="error hidden" role="alert"></p>
     </div>
   </dialog>
 

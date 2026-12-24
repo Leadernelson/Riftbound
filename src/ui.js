@@ -61,6 +61,9 @@ export function renderCollection(coll, cdb) {
       try {
         await removeCardFromCollection(collection, id);
         renderCollection(collection, cardDB);
+        const list = document.getElementById('collection-list');
+        const next = list.querySelector('.row-remove');
+        if (next) next.focus();
       } catch (e) {
         console.error('Failed to remove card:', e);
         removeBtn.disabled = false;
@@ -105,6 +108,9 @@ export function renderDecksList(decks, coll, cdb, onOpenDeck) {
 
     const el = document.createElement('div');
     el.className = `deck-row clickable ${val.legal && own.canBuild ? 'buildable' : 'partial'}`;
+    el.setAttribute('tabindex', '0');
+    el.setAttribute('role', 'button');
+    el.setAttribute('aria-label', `Open deck ${escapeHtml(deck.name || 'Untitled Deck')}`);
     el.innerHTML = `
       <div class="deck-header">
         ${legend?.image
@@ -126,6 +132,12 @@ export function renderDecksList(decks, coll, cdb, onOpenDeck) {
       ${own.missingCount > 0 ? `<div class="deck-missing">${own.missingCount} missing</div>` : ''}
     `;
     el.addEventListener('click', () => onOpenDeck(deck.id));
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        onOpenDeck(deck.id);
+      }
+    });
     list.appendChild(el);
   }
 }
@@ -414,6 +426,12 @@ export function renderCardBrowser(deck, coll, cdb, state, onChangeCard, onShowMo
       canAdd = totalNameCopies < MAX_COPIES_PER_NAME;
     }
 
+    let addTitle = '';
+    if (!canAdd) {
+      if (slot === 'rune') addTitle = `Rune deck is full (${RUNE_DECK_SIZE})`;
+      else if (slot === 'battlefield') addTitle = `Battlefield is full (${BATTLEFIELD_COUNT})`;
+      else addTitle = `Max ${MAX_COPIES_PER_NAME} copies of ${escapeHtml(card.name)} per deck`;
+    }
     const row = document.createElement('div');
     row.className = `builder-row ${inDeck > 0 ? 'in-deck' : ''}`;
     row.innerHTML = `
@@ -426,7 +444,7 @@ export function renderCardBrowser(deck, coll, cdb, state, onChangeCard, onShowMo
       <div class="stepper">
         <button class="step-btn sub" type="button" ${inDeck <= 0 ? 'disabled' : ''} aria-label="Remove ${escapeHtml(card.name)}">−</button>
         <span class="step-count">${inDeck}</span>
-        <button class="step-btn add" type="button" ${!canAdd ? 'disabled' : ''} aria-label="Add ${escapeHtml(card.name)}">+</button>
+        <button class="step-btn add" type="button" ${!canAdd ? 'disabled' : ''} aria-label="Add ${escapeHtml(card.name)}" title="${addTitle}">+</button>
       </div>
     `;
 
