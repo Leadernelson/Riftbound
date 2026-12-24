@@ -37,13 +37,13 @@
           <!-- Domain filter chips -->
           <div class="filter-pills" id="domain-pills">
             <button class="pill active" type="button" data-domain="All" aria-pressed="true">All</button>
-            <button class="pill" type="button" data-domain="Calm" aria-pressed="false">Calm</button>
-            <button class="pill" type="button" data-domain="Fury" aria-pressed="false">Fury</button>
-            <button class="pill" type="button" data-domain="Body" aria-pressed="false">Body</button>
-            <button class="pill" type="button" data-domain="Chaos" aria-pressed="false">Chaos</button>
-            <button class="pill" type="button" data-domain="Mind" aria-pressed="false">Mind</button>
-            <button class="pill" type="button" data-domain="Order" aria-pressed="false">Order</button>
-            <button class="pill" type="button" data-domain="Colorless" aria-pressed="false">Colorless</button>
+            <button class="pill" type="button" data-domain="Calm" aria-pressed="false" aria-label="Calm domain" title="Calm"><span class="domain-dot calm" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Fury" aria-pressed="false" aria-label="Fury domain" title="Fury"><span class="domain-dot fury" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Body" aria-pressed="false" aria-label="Body domain" title="Body"><span class="domain-dot body" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Chaos" aria-pressed="false" aria-label="Chaos domain" title="Chaos"><span class="domain-dot chaos" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Mind" aria-pressed="false" aria-label="Mind domain" title="Mind"><span class="domain-dot mind" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Order" aria-pressed="false" aria-label="Order domain" title="Order"><span class="domain-dot order" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Colorless" aria-pressed="false" aria-label="Colorless domain" title="Colorless"><span class="domain-dot colorless" aria-hidden="true"></span></button>
           </div>
           <div class="viewfinder" id="viewfinder">
             <video id="scanner-video" playsinline autoplay muted></video>
@@ -110,12 +110,12 @@
           <input type="search" id="legend-search" class="browser-search" placeholder="Search Legends…" autocomplete="off" />
           <div class="filter-pills" id="legend-domain-pills">
             <button class="pill active" type="button" data-domain="All">All</button>
-            <button class="pill" type="button" data-domain="Fury">Fury</button>
-            <button class="pill" type="button" data-domain="Calm">Calm</button>
-            <button class="pill" type="button" data-domain="Mind">Mind</button>
-            <button class="pill" type="button" data-domain="Body">Body</button>
-            <button class="pill" type="button" data-domain="Chaos">Chaos</button>
-            <button class="pill" type="button" data-domain="Order">Order</button>
+            <button class="pill" type="button" data-domain="Fury" aria-label="Fury domain" title="Fury"><span class="domain-dot fury" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Calm" aria-label="Calm domain" title="Calm"><span class="domain-dot calm" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Mind" aria-label="Mind domain" title="Mind"><span class="domain-dot mind" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Body" aria-label="Body domain" title="Body"><span class="domain-dot body" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Chaos" aria-label="Chaos domain" title="Chaos"><span class="domain-dot chaos" aria-hidden="true"></span></button>
+            <button class="pill" type="button" data-domain="Order" aria-label="Order domain" title="Order"><span class="domain-dot order" aria-hidden="true"></span></button>
           </div>
           <div class="legend-grid" id="legend-grid"></div>
         </div>

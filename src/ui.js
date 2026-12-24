@@ -77,7 +77,7 @@ function renderDomainPills(domains) {
   if (!domains?.length) return '';
   return `<div class="domain-row">${domains.map(d => {
     const cls = `domain-${d.toLowerCase()}`;
-    return `<span class="domain-pill ${cls}">${escapeHtml(d)}</span>`;
+    return `<span class="domain-pill ${cls}" role="img" aria-label="${escapeHtml(d)}" title="${escapeHtml(d)}"><span class="domain-dot ${d.toLowerCase()}" aria-hidden="true"></span></span>`;
   }).join('')}</div>`;
 }
 
