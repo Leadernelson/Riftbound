@@ -1,40 +1,50 @@
 import { openCollectionDB, addCardToCollection, getCollection } from './db.js';
-import { loadCardDB, findCardByOcr, findCardFromOcrText, parseOcr } from './cards.js';
+import { loadCardDB, findCardByOcr, parseOcr } from './cards.js';
+import { loadCardHashes, computeFrameDescriptor, matchCardFrame } from './matcher.js';
 import { rankDecksForCollection } from './decks.js';
-import { renderCollection, renderDecks, showScanResult, setStatus } from './ui.js';
+import { renderCollection, renderDecks, showScanResult, setStatus, escapeHtml } from './ui.js';
 
 let cardDB = null;
+let hashDB = null;
 let collection = []; // array of { ...card, count }
 let scannerActive = false;
 let videoStream = null;
 let videoTrack = null;
-let tesseractPromise = null;
 let autoScanLoopActive = false;
 let autoScanTimer = null;
 let scanBusy = false;
 let currentTab = 'scan';
-let lastMatchedId = null;
-let lastMatchedAt = 0;
+
+// Stability & cooldown state
+let candidateId = null;
+let candidateStreak = 0;
+let lastAddedId = null;
+let lastAddedAt = 0;
+let ambiguousVisible = false;
+
+const SCAN_INTERVAL_MS = 220;
 const DUPLICATE_COOLDOWN_MS = 3500;
-const AUTO_SCAN_INTERVAL_MS = 450;
+const REQUIRED_STREAK = 2;
+
+// Matching thresholds (tuned from blur/dark/bright/offset benchmark)
+const AUTO_ADD_CONFIDENCE = 0.73;
+const AUTO_ADD_MARGIN = 0.045;
+const AMBIGUOUS_CONFIDENCE = 0.66;
+
+const FRAME_W = 68;
+const FRAME_H = 96;
 
 const video = document.getElementById('scanner-video');
 const canvas = document.getElementById('scanner-canvas');
 const viewfinder = document.getElementById('viewfinder');
-const idTarget = document.getElementById('id-target');
-const scanReadEl = document.getElementById('scan-read');
+const cardFrame = document.getElementById('card-frame');
+const candidatesEl = document.getElementById('scan-candidates');
 const manualBtn = document.getElementById('btn-manual');
 const manualDialog = document.getElementById('manual-dialog');
 const manualInput = document.getElementById('manual-input');
 const manualCancel = document.getElementById('btn-manual-cancel');
 const manualAdd = document.getElementById('btn-manual-add');
 const manualError = document.getElementById('manual-error');
-
-function setScanRead(text) {
-  if (!scanReadEl) return;
-  const cleaned = (text || '').replace(/\s+/g, ' ').trim();
-  scanReadEl.textContent = cleaned ? `Read: "${cleaned.slice(0, 48)}"` : '';
-}
 
 // Tab navigation
 const navButtons = document.querySelectorAll('.nav');
@@ -50,9 +60,11 @@ function showTab(tabId) {
   });
   if (tabId === 'collection') {
     pauseAutoScanLoop();
+    hideCandidates();
     renderCollection(collection, cardDB);
   } else if (tabId === 'decks') {
     pauseAutoScanLoop();
+    hideCandidates();
     renderDecks(rankDecksForCollection(collection, cardDB));
   } else if (tabId === 'scan') {
     startAutoScanLoop();
@@ -63,18 +75,66 @@ navButtons.forEach(b => {
   b.addEventListener('click', () => showTab(b.dataset.tab));
 });
 
-// --- Camera / OCR ---
+// --- Candidate picker for close matches ---
+
+function hideCandidates() {
+  ambiguousVisible = false;
+  if (candidatesEl) {
+    candidatesEl.classList.add('hidden');
+    candidatesEl.innerHTML = '';
+  }
+}
+
+function showCandidates(candidates) {
+  if (!candidatesEl || !candidates?.length) return;
+  ambiguousVisible = true;
+  candidatesEl.classList.remove('hidden');
+  candidatesEl.innerHTML = `
+    <div class="scan-candidates-title">Close match — tap the right card</div>
+    <div class="scan-candidates-row"></div>
+  `;
+  const row = candidatesEl.querySelector('.scan-candidates-row');
+  for (const item of candidates) {
+    const c = item.card;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'candidate-btn';
+    btn.innerHTML = `
+      <img src="${escapeHtml(c.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(c.name)}" />
+      <span class="candidate-name">${escapeHtml(c.name)}</span>
+      <span class="candidate-meta">${escapeHtml(c.set.toUpperCase())} · ${escapeHtml(c.number)}</span>
+    `;
+    btn.addEventListener('click', async () => {
+      await acceptCard(c);
+      hideCandidates();
+    });
+    row.appendChild(btn);
+  }
+}
+
+async function acceptCard(card) {
+  lastAddedId = card.id;
+  lastAddedAt = Date.now();
+  candidateId = null;
+  candidateStreak = 0;
+  await addCardToCollection(collection, card);
+  showScanResult(card, `Added: ${card.name}`);
+  setStatus(`Added ${card.name} — next card`);
+  cardFrame.classList.add('matched');
+  setTimeout(() => cardFrame.classList.remove('matched'), 850);
+  renderCollection(collection, cardDB);
+}
+
+// --- Camera ---
 
 async function configureCameraTrack(track) {
   if (!track || !track.getCapabilities || !track.applyConstraints) return;
   try {
     const caps = track.getCapabilities();
     const advanced = {};
-
     if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
       advanced.focusMode = 'continuous';
     }
-
     if (Object.keys(advanced).length) {
       await track.applyConstraints({ advanced: [advanced] });
     }
@@ -89,26 +149,20 @@ async function triggerRefocus(e) {
     const caps = videoTrack.getCapabilities();
     const advanced = {};
     if (Array.isArray(caps.focusMode)) {
-      if (caps.focusMode.includes('single-shot')) {
-        advanced.focusMode = 'single-shot';
-      } else if (caps.focusMode.includes('continuous')) {
-        advanced.focusMode = 'continuous';
-      }
+      if (caps.focusMode.includes('single-shot')) advanced.focusMode = 'single-shot';
+      else if (caps.focusMode.includes('continuous')) advanced.focusMode = 'continuous';
     }
     if (e && viewfinder) {
       const rect = viewfinder.getBoundingClientRect();
       if (rect.width && rect.height) {
         const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
         const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-        if (caps.pointsOfInterest) {
-          advanced.pointsOfInterest = [{ x, y }];
-        }
+        if (caps.pointsOfInterest) advanced.pointsOfInterest = [{ x, y }];
       }
     }
     if (Object.keys(advanced).length) {
       await videoTrack.applyConstraints({ advanced: [advanced] });
       setStatus('Focusing…');
-      // Return to continuous focus shortly after single-shot
       if (advanced.focusMode === 'single-shot' && caps.focusMode.includes('continuous')) {
         setTimeout(() => {
           videoTrack?.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
@@ -132,15 +186,24 @@ function isStreamAlive() {
   );
 }
 
+function cleanupCameraStream() {
+  if (videoStream) {
+    videoStream.getTracks().forEach(t => {
+      try { t.stop(); } catch (_) {}
+    });
+    videoStream = null;
+  }
+  videoTrack = null;
+  video.srcObject = null;
+  scannerActive = false;
+}
+
 async function startCamera() {
   if (isStreamAlive()) {
     if (video.paused) await video.play().catch(() => {});
     return true;
   }
-  // Clean up any dead/stale stream before restarting (e.g. after locking phone screen)
-  if (videoStream || scannerActive) {
-    cleanupCameraStream();
-  }
+  if (videoStream || scannerActive) cleanupCameraStream();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     setStatus('Camera unavailable — use manual entry', true);
     return false;
@@ -149,8 +212,8 @@ async function startCamera() {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: { ideal: 'environment' },
-        width: { ideal: 1920 },
-        height: { ideal: 1080 },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
       },
       audio: false,
     });
@@ -174,7 +237,7 @@ async function startCamera() {
     }
     await video.play().catch(() => {});
     await configureCameraTrack(videoTrack);
-    setStatus('Auto-scanning — align card title or ID in the box');
+    setStatus('Hold a card inside the frame');
     return true;
   } catch (e) {
     console.error(e);
@@ -183,87 +246,51 @@ async function startCamera() {
   }
 }
 
-function cleanupCameraStream() {
-  if (videoStream) {
-    videoStream.getTracks().forEach(t => {
-      try { t.stop(); } catch (_) {}
-    });
-    videoStream = null;
-  }
-  videoTrack = null;
-  video.srcObject = null;
-  scannerActive = false;
-}
-
 function stopCamera() {
   pauseAutoScanLoop();
   cleanupCameraStream();
 }
 
-// Crop strictly to the #id-target rectangle, accounting for video object-fit: cover
-function captureTargetFrame() {
+// Crop strictly to .card-frame (with matching inset), accounting for object-fit: cover
+function captureCardFrameRgba() {
   if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
 
   const vfRect = viewfinder.getBoundingClientRect();
-  const targetRect = idTarget.getBoundingClientRect();
-  if (!vfRect.width || !vfRect.height || !targetRect.width || !targetRect.height) return null;
+  const frameRect = cardFrame.getBoundingClientRect();
+  if (!vfRect.width || !vfRect.height || !frameRect.width || !frameRect.height) return null;
 
   const vw = video.videoWidth;
   const vh = video.videoHeight;
 
-  // Compute object-fit: cover scale & offset
   const scale = Math.max(vfRect.width / vw, vfRect.height / vh);
   const renderedW = vw * scale;
   const renderedH = vh * scale;
   const offsetX = (renderedW - vfRect.width) / 2;
   const offsetY = (renderedH - vfRect.height) / 2;
 
-  // Map target box CSS coordinates back to video pixel coordinates
-  const sx = Math.max(0, (targetRect.left - vfRect.left + offsetX) / scale);
-  const sy = Math.max(0, (targetRect.top - vfRect.top + offsetY) / scale);
-  const sw = Math.min(vw - sx, targetRect.width / scale);
-  const sh = Math.min(vh - sy, targetRect.height / scale);
-  if (sw < 10 || sh < 10) return null;
+  const rawSx = (frameRect.left - vfRect.left + offsetX) / scale;
+  const rawSy = (frameRect.top - vfRect.top + offsetY) / scale;
+  const rawSw = frameRect.width / scale;
+  const rawSh = frameRect.height / scale;
 
-  // Keep the natural RGB image (with slight upscale + no destructive inversion)
-  // so Tesseract 5 LSTM handles colored banners, white-on-red, and black-on-cream cleanly.
-  const drawW = Math.min(960, Math.max(600, Math.round(sw * 1.5)));
-  const drawH = Math.round(drawW * (sh / sw));
-  canvas.width = drawW;
-  canvas.height = drawH;
+  const inset = hashDB?.inset ?? 0.04;
+  const sx = Math.max(0, rawSx + rawSw * inset);
+  const sy = Math.max(0, rawSy + rawSh * inset);
+  const sw = Math.min(vw - sx, rawSw * (1 - inset * 2));
+  const sh = Math.min(vh - sy, rawSh * (1 - inset * 2));
+  if (sw < 16 || sh < 16) return null;
 
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, drawW, drawH);
-
-  return canvas.toDataURL('image/png');
+  canvas.width = FRAME_W;
+  canvas.height = FRAME_H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, FRAME_W, FRAME_H);
+  return ctx.getImageData(0, 0, FRAME_W, FRAME_H).data;
 }
 
-async function ensureTesseract() {
-  if (!tesseractPromise) {
-    tesseractPromise = (async () => {
-      const { createWorker, PSM } = await import('tesseract.js');
-      const worker = await createWorker('eng');
-      await worker.setParameters({
-        tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
-        tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-.:,'* ",
-      });
-      return worker;
-    })().catch(err => {
-      tesseractPromise = null;
-      throw err;
-    });
-  }
-  return tesseractPromise;
-}
-
-async function runOcr(imageUrl) {
-  const worker = await ensureTesseract();
-  const { data } = await worker.recognize(imageUrl);
-  return data.text || '';
-}
+// --- Auto-scan loop ---
 
 function updateScanningUI() {
-  idTarget.classList.toggle('scanning', autoScanLoopActive && currentTab === 'scan' && !manualDialog.open);
+  cardFrame.classList.toggle('scanning', autoScanLoopActive && currentTab === 'scan' && !manualDialog.open);
 }
 
 function scheduleNextAutoScan() {
@@ -272,7 +299,7 @@ function scheduleNextAutoScan() {
     updateScanningUI();
     return;
   }
-  autoScanTimer = setTimeout(autoScanTick, AUTO_SCAN_INTERVAL_MS);
+  autoScanTimer = setTimeout(autoScanTick, SCAN_INTERVAL_MS);
 }
 
 async function autoScanTick() {
@@ -280,7 +307,7 @@ async function autoScanTick() {
     updateScanningUI();
     return;
   }
-  if (scanBusy || !cardDB) {
+  if (scanBusy || !cardDB || !hashDB) {
     scheduleNextAutoScan();
     return;
   }
@@ -296,34 +323,59 @@ async function autoScanTick() {
       }
     }
 
-    const img = captureTargetFrame();
-    if (!img) {
+    const rgba = captureCardFrameRgba();
+    if (!rgba) {
       scheduleNextAutoScan();
       return;
     }
 
-    const text = await runOcr(img);
-    setScanRead(text);
-    const { card, parsed } = findCardFromOcrText(cardDB, text);
+    const descriptor = computeFrameDescriptor(rgba, FRAME_W, FRAME_H);
+    const match = matchCardFrame(hashDB, descriptor, cardDB);
+    if (!match) {
+      scheduleNextAutoScan();
+      return;
+    }
 
-    if (card) {
-      const now = Date.now();
-      if (card.id === lastMatchedId && now - lastMatchedAt < DUPLICATE_COOLDOWN_MS) {
-        setStatus(`Already scanned ${card.name} — next card`);
+    const { best, second, topCandidates } = match;
+    const margin = second ? best.confidence - second.confidence : 1;
+    const now = Date.now();
+    const pct = Math.round(best.confidence * 100);
+
+    // Clear confident match
+    if (best.confidence >= AUTO_ADD_CONFIDENCE && margin >= AUTO_ADD_MARGIN) {
+      if (best.card.id === lastAddedId && now - lastAddedAt < DUPLICATE_COOLDOWN_MS) {
+        setStatus(`Already scanned ${best.card.name} — next card`);
+        candidateId = null;
+        candidateStreak = 0;
+        hideCandidates();
       } else {
-        lastMatchedId = card.id;
-        lastMatchedAt = now;
-        await addCardToCollection(collection, card);
-        showScanResult(card, `Added: ${card.name}`);
-        setStatus(`Added ${card.name} — hold next card`);
-        idTarget.classList.add('matched');
-        setTimeout(() => idTarget.classList.remove('matched'), 900);
-        renderCollection(collection, cardDB);
+        if (candidateId === best.card.id) {
+          candidateStreak++;
+        } else {
+          candidateId = best.card.id;
+          candidateStreak = 1;
+        }
+        if (candidateStreak >= REQUIRED_STREAK) {
+          hideCandidates();
+          await acceptCard(best.card);
+        } else {
+          setStatus(`Matching ${best.card.name} (${pct}%)…`);
+        }
       }
-    } else if (parsed) {
-      setStatus(`Seen "${parsed.set.toUpperCase()} ${parsed.number}" — hold steady`);
+    } else if (best.confidence >= AMBIGUOUS_CONFIDENCE) {
+      // Close call between top candidates — let the user tap the right printing
+      if (!(best.card.id === lastAddedId && now - lastAddedAt < DUPLICATE_COOLDOWN_MS)) {
+        candidateStreak = 0;
+        if (!ambiguousVisible) {
+          showCandidates(topCandidates);
+        }
+        setStatus(`Close match (${pct}%) — tap below or hold steady`);
+      }
     } else {
-      setStatus('Auto-scanning — align card ID in the box');
+      candidateId = null;
+      candidateStreak = 0;
+      if (ambiguousVisible) hideCandidates();
+      setStatus('Hold a card inside the frame');
     }
   } catch (e) {
     console.error('Auto-scan error:', e);
@@ -350,8 +402,11 @@ function pauseAutoScanLoop() {
   updateScanningUI();
 }
 
+// --- Manual Entry ---
+
 manualBtn.addEventListener('click', () => {
   pauseAutoScanLoop();
+  hideCandidates();
   manualInput.value = '';
   manualError.classList.add('hidden');
   manualDialog.showModal();
@@ -388,16 +443,17 @@ manualAdd.addEventListener('click', async () => {
   showTab('collection');
 });
 
-// --- Init ---
+// --- Init & Lifecycle ---
 
 async function init() {
   setStatus('Loading card database…');
   await openCollectionDB();
-  cardDB = await loadCardDB();
-  collection = await getCollection();
+  [cardDB, hashDB, collection] = await Promise.all([
+    loadCardDB(),
+    loadCardHashes(),
+    getCollection(),
+  ]);
   setStatus(`Ready (${cardDB.cards.length} cards, ${collection.length} owned)`);
-  // Pre-load OCR worker in the background so the first scan is fast
-  ensureTesseract().catch(err => console.error('OCR preload failed:', err));
   const ok = await startCamera();
   if (ok && currentTab === 'scan') {
     startAutoScanLoop();
@@ -426,5 +482,4 @@ window.addEventListener('pageshow', () => {
   resumeScannerIfNeeded();
 });
 
-// Expose stop on page hide
 window.addEventListener('pagehide', stopCamera);
