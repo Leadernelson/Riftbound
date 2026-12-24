@@ -77,8 +77,27 @@
             </div>
           </div>
           <div class="deck-list" id="deck-list">
-            <p class="empty">No decks yet. Create your first deck.</p>
+            <p class="empty">No decks yet. Tap <strong>+ New deck</strong> to pick a Legend.</p>
           </div>
+        </div>
+
+        <!-- Step 1: Visual Legend picker view -->
+        <div id="legend-picker-view" class="decks-view hidden">
+          <div class="editor-header">
+            <button class="btn outline btn-sm" id="btn-legend-back" type="button">← Back</button>
+            <h3 class="picker-title">Choose a Legend</h3>
+          </div>
+          <input type="search" id="legend-search" class="browser-search" placeholder="Search Legends…" autocomplete="off" />
+          <div class="filter-pills" id="legend-domain-pills">
+            <button class="pill active" type="button" data-domain="All">All</button>
+            <button class="pill" type="button" data-domain="Fury">Fury</button>
+            <button class="pill" type="button" data-domain="Calm">Calm</button>
+            <button class="pill" type="button" data-domain="Mind">Mind</button>
+            <button class="pill" type="button" data-domain="Body">Body</button>
+            <button class="pill" type="button" data-domain="Chaos">Chaos</button>
+            <button class="pill" type="button" data-domain="Order">Order</button>
+          </div>
+          <div class="legend-grid" id="legend-grid"></div>
         </div>
 
         <!-- Deck editor view -->
@@ -90,19 +109,16 @@
             <button class="btn outline btn-sm danger-btn" id="btn-editor-delete" type="button" title="Delete deck">Del</button>
           </div>
 
-          <div class="editor-summary" id="editor-summary"></div>
+          <div class="slot-chips" id="editor-summary"></div>
           <div class="editor-errors hidden" id="editor-errors"></div>
 
           <div class="segmented" role="tablist">
-            <button class="seg-btn active" id="tab-editor-cards" type="button" data-editor-tab="cards">Decklist</button>
-            <button class="seg-btn" id="tab-editor-add" type="button" data-editor-tab="add">Add cards</button>
+            <button class="seg-btn active" id="tab-editor-add" type="button" data-editor-tab="add">Add cards</button>
+            <button class="seg-btn" id="tab-editor-cards" type="button" data-editor-tab="cards">Decklist</button>
           </div>
 
-          <!-- Current decklist tab -->
-          <div id="editor-cards-pane" class="editor-pane"></div>
-
           <!-- Add cards browser tab -->
-          <div id="editor-add-pane" class="editor-pane hidden">
+          <div id="editor-add-pane" class="editor-pane">
             <div class="browser-controls">
               <input type="search" id="browser-search" class="browser-search" placeholder="Search cards…" autocomplete="off" />
               <label class="toggle-chip">
@@ -111,15 +127,19 @@
               </label>
             </div>
             <div class="filter-pills" id="browser-type-pills">
-              <button class="pill active" type="button" data-type="Legend">Legend</button>
+              <button class="pill active" type="button" data-type="All">All</button>
               <button class="pill" type="button" data-type="Unit">Unit</button>
               <button class="pill" type="button" data-type="Spell">Spell</button>
               <button class="pill" type="button" data-type="Gear">Gear</button>
               <button class="pill" type="button" data-type="Rune">Rune</button>
               <button class="pill" type="button" data-type="Battlefield">Battlefield</button>
             </div>
+            <div class="rune-splits hidden" id="rune-splits"></div>
             <div class="card-list" id="browser-list"></div>
           </div>
+
+          <!-- Current decklist tab -->
+          <div id="editor-cards-pane" class="editor-pane hidden"></div>
         </div>
       </section>
     </main>

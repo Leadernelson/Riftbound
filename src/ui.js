@@ -5,6 +5,7 @@ import {
   isCardLegalForDomains,
   ownershipByName,
   getOwnedCountForCard,
+  getUniqueCardsByName,
   normalizeCardName,
   validateDeck,
   computeDeckOwnership,
@@ -85,7 +86,7 @@ export function renderDecksList(decks, coll, cdb, onOpenDeck) {
   countEl.textContent = `${decks.length} ${decks.length === 1 ? 'deck' : 'decks'}`;
 
   if (!decks.length) {
-    list.innerHTML = '<p class="empty">No decks yet. Tap <strong>+ New deck</strong> to build your first one.</p>';
+    list.innerHTML = '<p class="empty">No decks yet. Tap <strong>+ New deck</strong> to pick a Legend.</p>';
     return;
   }
 
@@ -96,6 +97,11 @@ export function renderDecksList(decks, coll, cdb, onOpenDeck) {
     const legend = deck.legendId ? byId.get(deck.legendId) : null;
     const val = validateDeck(deck, cdb);
     const own = computeDeckOwnership(deck, coll, cdb);
+    const badgeText = val.errors.length
+      ? `${val.errors.length} ${val.errors.length === 1 ? 'rule issue' : 'rule issues'}`
+      : val.legal
+        ? 'Legal'
+        : 'In progress';
 
     const el = document.createElement('div');
     el.className = `deck-row clickable ${val.legal && own.canBuild ? 'buildable' : 'partial'}`;
@@ -109,9 +115,7 @@ export function renderDecksList(decks, coll, cdb, onOpenDeck) {
           <div class="deck-sub">${escapeHtml(legend ? legend.name : 'No Legend selected')}</div>
           ${renderDomainPills(val.legendDomains)}
         </div>
-        <div class="deck-badge ${val.legal ? 'buildable' : 'partial'}">
-          ${val.legal ? 'Legal' : `${val.errors.length} ${val.errors.length === 1 ? 'issue' : 'issues'}`}
-        </div>
+        <div class="deck-badge ${val.legal ? 'buildable' : 'partial'}">${badgeText}</div>
       </div>
       <div class="deck-progress">
         <div class="progress-track">
@@ -123,6 +127,52 @@ export function renderDecksList(decks, coll, cdb, onOpenDeck) {
     `;
     el.addEventListener('click', () => onOpenDeck(deck.id));
     list.appendChild(el);
+  }
+}
+
+// --- Visual Legend Picker View ---
+
+export function renderLegendGrid(coll, cdb, state, currentLegendId, onPickLegend) {
+  const grid = document.getElementById('legend-grid');
+  const ownedMap = ownershipByName(coll);
+  const legends = getUniqueCardsByName(
+    (cdb?.cards || []).filter(c => c.type === 'Legend'),
+    coll
+  );
+
+  const q = (state.query || '').toLowerCase().trim();
+  const domain = state.domain || 'All';
+
+  const filtered = legends.filter(c => {
+    if (domain !== 'All' && !getCardDomains(c).includes(domain)) return false;
+    if (q) {
+      const hay = `${c.name} ${(c.tags || []).join(' ')} ${getCardDomains(c).join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  }).sort((a, b) => a.name.localeCompare(b.name));
+
+  grid.innerHTML = '';
+  if (!filtered.length) {
+    grid.innerHTML = '<p class="empty" style="grid-column:1/-1">No matching Legends.</p>';
+    return;
+  }
+
+  for (const legend of filtered) {
+    const owned = getOwnedCountForCard(legend, ownedMap);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `legend-card ${legend.id === currentLegendId ? 'selected' : ''}`;
+    btn.innerHTML = `
+      <img src="${escapeHtml(legend.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(legend.name)}" loading="lazy" />
+      <div class="legend-card-name">${escapeHtml(legend.name)}</div>
+      <div class="legend-card-meta">
+        ${renderDomainPills(getCardDomains(legend))}
+        ${buildOwnershipBadge(owned, 1)}
+      </div>
+    `;
+    btn.addEventListener('click', () => onPickLegend(legend));
+    grid.appendChild(btn);
   }
 }
 
@@ -140,23 +190,37 @@ function countInDeckByName(deck, cardDB) {
   return map;
 }
 
-export function renderDeckEditorSummary(deck, coll, cdb) {
+export function renderDeckEditorSummary(deck, coll, cdb, onChipClick) {
   const summaryEl = document.getElementById('editor-summary');
   const errorsEl = document.getElementById('editor-errors');
   const val = validateDeck(deck, cdb);
-  const own = computeDeckOwnership(deck, coll, cdb);
+  const byId = new Map((cdb?.cards || []).map(c => [c.id, c]));
+  const legend = deck.legendId ? byId.get(deck.legendId) : null;
+
+  const hasMainError = val.errors.some(e => e.includes('copies') || e.includes('Off-domain:'));
+  const hasRuneError = val.errors.some(e => e.includes('Off-domain runes'));
 
   summaryEl.innerHTML = `
-    <div class="summary-counts">
-      <span>Main <strong>${val.mainCount}/${MIN_MAIN_DECK}</strong></span>
-      <span>Runes <strong>${val.runeCount}/${RUNE_DECK_SIZE}</strong></span>
-      <span>BF <strong>${val.bfCount}/${BATTLEFIELD_COUNT}</strong></span>
-      <span>Owned <strong>${own.ownedCount}/${own.totalCount}</strong></span>
-    </div>
-    <span class="deck-badge ${val.legal ? 'buildable' : 'partial'}">
-      ${val.legal ? 'Legal' : `${val.errors.length} ${val.errors.length === 1 ? 'issue' : 'issues'}`}
-    </span>
+    <button type="button" class="slot-chip ${legend ? 'done' : ''}" data-slot="legend">
+      <span>Legend</span>
+      <strong>${legend ? '✓ Set' : 'Pick'}</strong>
+    </button>
+    <button type="button" class="slot-chip ${hasMainError ? 'invalid' : val.mainCount >= MIN_MAIN_DECK ? 'done' : ''}" data-slot="main">
+      <span>Main</span>
+      <strong>${val.mainCount}/${MIN_MAIN_DECK}</strong>
+    </button>
+    <button type="button" class="slot-chip ${hasRuneError ? 'invalid' : val.runeCount === RUNE_DECK_SIZE ? 'done' : ''}" data-slot="rune">
+      <span>Runes</span>
+      <strong>${val.runeCount}/${RUNE_DECK_SIZE}</strong>
+    </button>
+    <button type="button" class="slot-chip ${val.bfCount === BATTLEFIELD_COUNT ? 'done' : ''}" data-slot="battlefield">
+      <span>BF</span>
+      <strong>${val.bfCount}/${BATTLEFIELD_COUNT}</strong>
+    </button>
   `;
+  summaryEl.querySelectorAll('.slot-chip').forEach(btn => {
+    btn.addEventListener('click', () => onChipClick(btn.dataset.slot));
+  });
 
   if (val.errors.length) {
     errorsEl.classList.remove('hidden');
@@ -184,31 +248,39 @@ function buildOwnershipBadge(owned, needed = 1) {
   return `<span class="own-tag missing">Missing</span>`;
 }
 
-export function renderEditorDecklist(deck, coll, cdb, onChangeCard) {
+export function renderEditorDecklist(deck, coll, cdb, onChangeCard, onJumpToSlot) {
   const pane = document.getElementById('editor-cards-pane');
   const byId = new Map((cdb?.cards || []).map(c => [c.id, c]));
   const ownedMap = ownershipByName(coll);
   pane.innerHTML = '';
 
   const addSection = (title, items, slot) => {
+    const header = document.createElement('div');
+    header.className = 'deck-section-header';
     const h = document.createElement('div');
     h.className = 'deck-section-title';
     h.textContent = title;
-    pane.appendChild(h);
+    const addLink = document.createElement('button');
+    addLink.type = 'button';
+    addLink.className = 'section-add-btn';
+    addLink.textContent = slot === 'legend' ? (items.length ? 'Change' : 'Pick') : '+ Add';
+    addLink.addEventListener('click', () => onJumpToSlot(slot));
+    header.appendChild(h);
+    header.appendChild(addLink);
+    pane.appendChild(header);
 
     if (!items.length) {
       const empty = document.createElement('p');
       empty.className = 'empty';
-      empty.textContent = 'None added yet. Switch to "Add cards".';
+      empty.textContent = `None yet — tap ${slot === 'legend' ? 'Pick' : '+ Add'} above.`;
       pane.appendChild(empty);
       return;
     }
 
     for (const { card, qty } of items) {
       const owned = getOwnedCountForCard(card, ownedMap);
-      const isMissing = owned < qty;
       const row = document.createElement('div');
-      row.className = `builder-row ${isMissing ? 'is-missing' : ''}`;
+      row.className = 'builder-row';
       row.innerHTML = `
         <img class="row-img" src="${escapeHtml(card.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(card.name)}" loading="lazy" />
         <div class="row-info">
@@ -257,38 +329,66 @@ export function renderEditorDecklist(deck, coll, cdb, onChangeCard) {
   addSection(`Battlefields (${bfItems.length}/${BATTLEFIELD_COUNT})`, bfItems, 'battlefield');
 }
 
-export function renderCardBrowser(deck, coll, cdb, state, onChangeCard, onShowMore) {
+export function renderCardBrowser(deck, coll, cdb, state, onChangeCard, onShowMore, onRuneSplit) {
   const list = document.getElementById('browser-list');
+  const splitsEl = document.getElementById('rune-splits');
   const ownedMap = ownershipByName(coll);
   const legendDomains = getDeckDomains(deck, cdb);
   const mainCopiesByName = countInDeckByName(deck, cdb);
   const runeTotal = Object.values(deck.runeDeck || {}).reduce((s, n) => s + (n || 0), 0);
   const bfSet = new Set(deck.battlefields || []);
 
+  // Show quick Rune split pills when browsing Runes with a 2-domain Legend
+  if (splitsEl) {
+    if (state.type === 'Rune' && legendDomains.length === 2) {
+      const [dA, dB] = legendDomains;
+      const presets = [[6, 6], [8, 4], [4, 8], [12, 0], [0, 12]];
+      splitsEl.classList.remove('hidden');
+      splitsEl.innerHTML = `<span>Quick split (${escapeHtml(dA)}/${escapeHtml(dB)}):</span>`;
+      for (const [a, b] of presets) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rune-split-btn';
+        btn.textContent = `${a} / ${b}`;
+        btn.addEventListener('click', () => onRuneSplit(dA, a, dB, b));
+        splitsEl.appendChild(btn);
+      }
+    } else {
+      splitsEl.classList.add('hidden');
+      splitsEl.innerHTML = '';
+    }
+  }
+
   const q = (state.query || '').toLowerCase().trim();
   const type = state.type;
+  const MAIN_TYPES = new Set(['Unit', 'Spell', 'Gear']);
 
-  const filtered = (cdb?.cards || []).filter(card => {
-    if (card.type === 'Token') return false;
-    if (type && card.type !== type) return false;
-    if (type !== 'Legend' && type !== 'Battlefield' && legendDomains.length) {
+  const rawFiltered = (cdb?.cards || []).filter(card => {
+    if (card.type === 'Token' || card.type === 'Legend') return false;
+    if (type === 'All') {
+      if (!MAIN_TYPES.has(card.type)) return false;
+    } else if (card.type !== type) {
+      return false;
+    }
+    if (type !== 'Battlefield' && legendDomains.length) {
       if (!isCardLegalForDomains(card, legendDomains)) return false;
     }
     const owned = getOwnedCountForCard(card, ownedMap);
     if (state.ownedOnly && owned === 0) return false;
     if (q) {
-      const hay = `${card.name} ${card.set} ${card.number} ${(card.tags || []).join(' ')}`.toLowerCase();
+      const hay = `${card.name} ${card.type} ${card.set} ${card.number} ${(card.tags || []).join(' ')}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
-  // Sort: owned first? No — keep normal alphabetical/energy order, clearly flagging missing vs owned
+  // Deduplicate alt-art printings (preferring owned printings, then standard printings)
+  const filtered = getUniqueCardsByName(rawFiltered, coll);
   filtered.sort((a, b) => (a.energy ?? 99) - (b.energy ?? 99) || a.name.localeCompare(b.name));
 
   list.innerHTML = '';
   if (!filtered.length) {
-    list.innerHTML = `<p class="empty">No matching ${escapeHtml(type || '')} cards${legendDomains.length ? ` for ${escapeHtml(legendDomains.join('/'))}` : ''}.</p>`;
+    list.innerHTML = `<p class="empty">No matching cards${legendDomains.length ? ` for ${escapeHtml(legendDomains.join('/'))}` : ''}.</p>`;
     return;
   }
 
@@ -299,11 +399,7 @@ export function renderCardBrowser(deck, coll, cdb, state, onChangeCard, onShowMo
     let inDeck = 0;
     let canAdd = true;
 
-    if (card.type === 'Legend') {
-      slot = 'legend';
-      inDeck = deck.legendId === card.id ? 1 : 0;
-      canAdd = deck.legendId !== card.id;
-    } else if (card.type === 'Rune') {
+    if (card.type === 'Rune') {
       slot = 'rune';
       inDeck = deck.runeDeck?.[card.id] || 0;
       canAdd = runeTotal < RUNE_DECK_SIZE;
@@ -319,32 +415,23 @@ export function renderCardBrowser(deck, coll, cdb, state, onChangeCard, onShowMo
     }
 
     const row = document.createElement('div');
-    const isMissing = owned === 0;
-    row.className = `builder-row ${inDeck > 0 ? 'in-deck' : ''} ${isMissing ? 'is-missing' : ''}`;
+    row.className = `builder-row ${inDeck > 0 ? 'in-deck' : ''}`;
     row.innerHTML = `
       <img class="row-img" src="${escapeHtml(card.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(card.name)}" loading="lazy" />
       <div class="row-info">
         <div class="row-name">${escapeHtml(card.name)} ${buildOwnershipBadge(owned, Math.max(1, inDeck))}</div>
-        <div class="row-meta">${escapeHtml(buildCardMetaLine(card))}</div>
+        <div class="row-meta">${escapeHtml(card.type)} · ${escapeHtml(buildCardMetaLine(card))}</div>
         ${renderDomainPills(getCardDomains(card))}
       </div>
       <div class="stepper">
-        ${slot === 'legend'
-          ? `<button class="btn ${inDeck ? 'outline' : 'primary'} btn-sm pick-btn" type="button">${inDeck ? 'Selected' : 'Select'}</button>`
-          : `
-            <button class="step-btn sub" type="button" ${inDeck <= 0 ? 'disabled' : ''} aria-label="Remove ${escapeHtml(card.name)}">−</button>
-            <span class="step-count">${inDeck}</span>
-            <button class="step-btn add" type="button" ${!canAdd ? 'disabled' : ''} aria-label="Add ${escapeHtml(card.name)}">+</button>
-          `}
+        <button class="step-btn sub" type="button" ${inDeck <= 0 ? 'disabled' : ''} aria-label="Remove ${escapeHtml(card.name)}">−</button>
+        <span class="step-count">${inDeck}</span>
+        <button class="step-btn add" type="button" ${!canAdd ? 'disabled' : ''} aria-label="Add ${escapeHtml(card.name)}">+</button>
       </div>
     `;
 
-    if (slot === 'legend') {
-      row.querySelector('.pick-btn').addEventListener('click', () => onChangeCard(card, 'legend', inDeck ? -1 : 1));
-    } else {
-      row.querySelector('.step-btn.sub').addEventListener('click', () => onChangeCard(card, slot, -1));
-      row.querySelector('.step-btn.add').addEventListener('click', () => onChangeCard(card, slot, 1));
-    }
+    row.querySelector('.step-btn.sub').addEventListener('click', () => onChangeCard(card, slot, -1));
+    row.querySelector('.step-btn.add').addEventListener('click', () => onChangeCard(card, slot, 1));
     list.appendChild(row);
   }
 

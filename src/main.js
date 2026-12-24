@@ -1,10 +1,11 @@
 import { openCollectionDB, addCardToCollection, getCollection, getDecks, saveDeck, deleteDeck } from './db.js';
 import { loadCardDB, findCardByOcr, parseOcr } from './cards.js';
 import { loadCardHashes, computeFrameDescriptor, matchCardFrame } from './matcher.js';
-import { createEmptyDeck, exportDeckText, normalizeCardName, MAX_COPIES_PER_NAME, RUNE_DECK_SIZE, BATTLEFIELD_COUNT } from './decks.js';
+import { createEmptyDeck, exportDeckText, applyRuneSplit, normalizeCardName, MAX_COPIES_PER_NAME, RUNE_DECK_SIZE, BATTLEFIELD_COUNT } from './decks.js';
 import {
   renderCollection,
   renderDecksList,
+  renderLegendGrid,
   renderDeckEditorSummary,
   renderEditorDecklist,
   renderCardBrowser,
@@ -20,12 +21,17 @@ let decks = [];
 let activeDeck = null;
 let saveDeckTimer = null;
 const browserState = {
-  type: 'Legend',
+  type: 'All',
   query: '',
   ownedOnly: false,
   limit: 60,
 };
-let editorTab = 'cards';
+const legendPickerState = {
+  domain: 'All',
+  query: '',
+};
+let legendPickerMode = 'new'; // 'new' | 'change'
+let editorTab = 'add';
 let scannerActive = false;
 let videoStream = null;
 let videoTrack = null;
@@ -70,6 +76,10 @@ const manualError = document.getElementById('manual-error');
 
 // Deck builder elements
 const decksListView = document.getElementById('decks-list-view');
+const legendPickerView = document.getElementById('legend-picker-view');
+const legendBackBtn = document.getElementById('btn-legend-back');
+const legendSearchInput = document.getElementById('legend-search');
+const legendDomainPills = document.querySelectorAll('#legend-domain-pills .pill');
 const deckEditorView = document.getElementById('deck-editor-view');
 const newDeckBtn = document.getElementById('btn-new-deck');
 const editorBackBtn = document.getElementById('btn-editor-back');
@@ -543,9 +553,58 @@ function scheduleSaveActiveDeck() {
 
 function showDecksListView() {
   activeDeck = null;
+  legendPickerView.classList.add('hidden');
   deckEditorView.classList.add('hidden');
   decksListView.classList.remove('hidden');
   renderDecksList(decks, collection, cardDB, openDeckEditor);
+}
+
+function showLegendPicker(mode = 'new') {
+  legendPickerMode = mode;
+  decksListView.classList.add('hidden');
+  deckEditorView.classList.add('hidden');
+  legendPickerView.classList.remove('hidden');
+  legendPickerState.query = '';
+  legendPickerState.domain = 'All';
+  legendSearchInput.value = '';
+  legendDomainPills.forEach(p => p.classList.toggle('active', p.dataset.domain === 'All'));
+  renderLegendGrid(collection, cardDB, legendPickerState, activeDeck?.legendId || null, handlePickLegend);
+}
+
+async function handlePickLegend(legend) {
+  if (!legend) return;
+  if (legendPickerMode === 'new' || !activeDeck) {
+    const deck = createEmptyDeck(legend.name);
+    deck.legendId = legend.id;
+    const saved = await saveDeck(deck);
+    decks.unshift(saved);
+    openDeckEditor(saved.id, 'add', 'All');
+  } else {
+    activeDeck.legendId = legend.id;
+    scheduleSaveActiveDeck();
+    legendPickerView.classList.add('hidden');
+    deckEditorView.classList.remove('hidden');
+    jumpToSlot('main');
+  }
+}
+
+function jumpToSlot(slot) {
+  if (slot === 'legend') {
+    showLegendPicker('change');
+    return;
+  }
+  const typeMap = { main: 'All', rune: 'Rune', battlefield: 'Battlefield' };
+  browserState.type = typeMap[slot] || 'All';
+  browserState.limit = 60;
+  browserTypePills.forEach(p => p.classList.toggle('active', p.dataset.type === browserState.type));
+  setEditorTab('add');
+}
+
+function handleRuneSplit(dA, cA, dB, cB) {
+  if (!activeDeck || !cardDB) return;
+  applyRuneSplit(activeDeck, dA, cA, dB, cB, cardDB, collection);
+  scheduleSaveActiveDeck();
+  renderActiveDeckEditor();
 }
 
 function setEditorTab(tab) {
@@ -554,40 +613,41 @@ function setEditorTab(tab) {
   editorCardsPane.classList.toggle('hidden', tab !== 'cards');
   editorAddPane.classList.toggle('hidden', tab !== 'add');
   if (activeDeck) {
-    if (tab === 'cards') renderEditorDecklist(activeDeck, collection, cardDB, handleDeckCardChange);
-    else renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+    if (tab === 'cards') renderEditorDecklist(activeDeck, collection, cardDB, handleDeckCardChange, jumpToSlot);
+    else renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
   }
 }
 
 function renderActiveDeckEditor() {
   if (!activeDeck || !cardDB) return;
   editorNameInput.value = activeDeck.name || '';
-  renderDeckEditorSummary(activeDeck, collection, cardDB);
-  renderEditorDecklist(activeDeck, collection, cardDB, handleDeckCardChange);
+  renderDeckEditorSummary(activeDeck, collection, cardDB, jumpToSlot);
+  renderEditorDecklist(activeDeck, collection, cardDB, handleDeckCardChange, jumpToSlot);
   if (editorTab === 'add') {
-    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
   }
 }
 
-function openDeckEditor(deckId) {
+function openDeckEditor(deckId, initialTab = 'cards', initialType = 'All') {
   const found = decks.find(d => d.id === deckId);
   if (!found) return;
   activeDeck = structuredClone ? structuredClone(found) : JSON.parse(JSON.stringify(found));
+  legendPickerView.classList.add('hidden');
   decksListView.classList.add('hidden');
   deckEditorView.classList.remove('hidden');
-  browserState.type = activeDeck.legendId ? 'Unit' : 'Legend';
+  browserState.type = initialType;
   browserState.query = '';
   browserState.limit = 60;
   browserSearchInput.value = '';
   browserTypePills.forEach(p => p.classList.toggle('active', p.dataset.type === browserState.type));
-  setEditorTab(activeDeck.legendId ? 'cards' : 'add');
+  setEditorTab(initialTab);
   renderActiveDeckEditor();
 }
 
 function handleShowMoreCards() {
   browserState.limit += 60;
   if (activeDeck) {
-    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
   }
 }
 
@@ -636,11 +696,32 @@ function handleDeckCardChange(card, slot, delta) {
   renderActiveDeckEditor();
 }
 
-newDeckBtn?.addEventListener('click', async () => {
-  const deck = createEmptyDeck(`Deck ${decks.length + 1}`);
-  const saved = await saveDeck(deck);
-  decks.unshift(saved);
-  openDeckEditor(saved.id);
+newDeckBtn?.addEventListener('click', () => {
+  if (!cardDB) return;
+  showLegendPicker('new');
+});
+
+legendBackBtn?.addEventListener('click', () => {
+  if (legendPickerMode === 'change' && activeDeck) {
+    legendPickerView.classList.add('hidden');
+    deckEditorView.classList.remove('hidden');
+    renderActiveDeckEditor();
+  } else {
+    showDecksListView();
+  }
+});
+
+legendSearchInput?.addEventListener('input', () => {
+  legendPickerState.query = legendSearchInput.value;
+  renderLegendGrid(collection, cardDB, legendPickerState, activeDeck?.legendId || null, handlePickLegend);
+});
+
+legendDomainPills.forEach(pill => {
+  pill.addEventListener('click', () => {
+    legendPickerState.domain = pill.dataset.domain;
+    legendDomainPills.forEach(p => p.classList.toggle('active', p === pill));
+    renderLegendGrid(collection, cardDB, legendPickerState, activeDeck?.legendId || null, handlePickLegend);
+  });
 });
 
 editorBackBtn?.addEventListener('click', async () => {
@@ -694,7 +775,7 @@ browserSearchInput?.addEventListener('input', () => {
   browserState.query = browserSearchInput.value;
   browserState.limit = 60;
   if (activeDeck) {
-    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
   }
 });
 
@@ -702,7 +783,7 @@ browserOwnedCheckbox?.addEventListener('change', () => {
   browserState.ownedOnly = browserOwnedCheckbox.checked;
   browserState.limit = 60;
   if (activeDeck) {
-    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
   }
 });
 
@@ -712,7 +793,7 @@ browserTypePills.forEach(pill => {
     browserState.limit = 60;
     browserTypePills.forEach(p => p.classList.toggle('active', p === pill));
     if (activeDeck) {
-      renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards);
+      renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
     }
   });
 });

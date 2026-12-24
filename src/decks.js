@@ -58,14 +58,56 @@ export function getOwnedCountForCard(card, ownedMap) {
   return ownedMap.get(normalizeCardName(card.name)) || 0;
 }
 
+// Pick one representative printing per unique card name (prefer owned ID -> standard ###-### -> first)
+export function getUniqueCardsByName(cards, collection = []) {
+  const ownedIds = new Set((collection || []).filter(c => (c.count || 1) > 0).map(c => c.id));
+  const best = new Map();
+
+  const scorePrinting = (card) => {
+    let s = 0;
+    if (ownedIds.has(card.id)) s += 100;
+    if (/^\d+-\d+$/.test(card.number)) s += 10;
+    if (/^r\d+$/.test(card.number)) s += 10;
+    if (!/sp\d/i.test(card.number) && !/star/i.test(card.number)) s += 2;
+    return s;
+  };
+
+  for (const card of cards || []) {
+    const key = normalizeCardName(card.name);
+    if (!key) continue;
+    const prev = best.get(key);
+    if (!prev || scorePrinting(card) > scorePrinting(prev)) {
+      best.set(key, card);
+    }
+  }
+  return [...best.values()];
+}
+
+export function applyRuneSplit(deck, domainA, countA, domainB, countB, cardDB, collection = []) {
+  if (!deck || !cardDB) return;
+  const runes = getUniqueCardsByName(
+    cardDB.cards.filter(c => c.type === 'Rune'),
+    collection
+  );
+  const next = {};
+  const addDomain = (domain, count) => {
+    if (!domain || count <= 0) return;
+    const match = runes.find(r => getCardDomains(r).includes(domain));
+    if (match) next[match.id] = (next[match.id] || 0) + count;
+  };
+  addDomain(domainA, countA);
+  addDomain(domainB, countB);
+  deck.runeDeck = next;
+}
+
 export function validateDeck(deck, cardDB) {
-  const errors = [];
-  const warnings = [];
+  const errors = [];     // True rule violations only (off-domain, > 3 copies)
+  const incomplete = []; // Unfinished deck slots
   const byId = new Map((cardDB?.cards || []).map(c => [c.id, c]));
 
   const legend = deck?.legendId ? byId.get(deck.legendId) : null;
   if (!legend) {
-    errors.push('Choose a Legend');
+    incomplete.push('legend');
   }
   const legendDomains = getCardDomains(legend).filter(d => d && d !== 'Colorless');
 
@@ -87,7 +129,7 @@ export function validateDeck(deck, cardDB) {
   }
 
   if (mainCount < MIN_MAIN_DECK) {
-    errors.push(`Main deck needs ${MIN_MAIN_DECK - mainCount} more (${mainCount}/${MIN_MAIN_DECK})`);
+    incomplete.push('main');
   }
   for (const [nameKey, total] of mainCopiesByName) {
     if (total > MAX_COPIES_PER_NAME) {
@@ -95,7 +137,7 @@ export function validateDeck(deck, cardDB) {
     }
   }
   if (offDomainMain.size > 0) {
-    errors.push(`Off-domain cards: ${[...offDomainMain].slice(0, 3).join(', ')}`);
+    errors.push(`Off-domain: ${[...offDomainMain].slice(0, 3).join(', ')}`);
   }
 
   // Rune deck count + domain legality
@@ -112,7 +154,7 @@ export function validateDeck(deck, cardDB) {
   }
 
   if (runeCount !== RUNE_DECK_SIZE) {
-    errors.push(`Rune deck must be ${RUNE_DECK_SIZE} cards (${runeCount}/${RUNE_DECK_SIZE})`);
+    incomplete.push('rune');
   }
   if (offDomainRunes.size > 0) {
     errors.push(`Off-domain runes: ${[...offDomainRunes].join(', ')}`);
@@ -122,13 +164,13 @@ export function validateDeck(deck, cardDB) {
   const uniqueBfs = [...new Set((deck?.battlefields || []).filter(id => byId.has(id)))];
   const bfCount = uniqueBfs.length;
   if (bfCount !== BATTLEFIELD_COUNT) {
-    errors.push(`Choose ${BATTLEFIELD_COUNT} Battlefields (${bfCount}/${BATTLEFIELD_COUNT})`);
+    incomplete.push('battlefield');
   }
 
   return {
-    legal: errors.length === 0,
+    legal: errors.length === 0 && incomplete.length === 0,
     errors,
-    warnings,
+    incomplete,
     mainCount,
     runeCount,
     bfCount,
