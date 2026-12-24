@@ -50,10 +50,6 @@ const storedDomain = (() => {
 })();
 let userDomain = DOMAINS.includes(storedDomain) && storedDomain !== 'All' ? storedDomain : 'All';
 
-let suppressedCardId = null;
-let suppressedAt = 0;
-let suppressHint = '';
-let suppressHideAll = false;
 let acceptingCard = false;
 let lastStatusMsg = '';
 
@@ -62,17 +58,32 @@ function setStatusGuarded(msg, error = false) {
   lastStatusMsg = msg;
   setStatus(msg, error);
 }
+
 let lastPropositionKey = '';
-let lastStatusCardId = null;
 let currentBestCard = null;
 let currentBestConfidence = 0;
 let currentBestMargin = 1;
 
+// Sticky proposition state: the displayed list only changes when a challenger
+// clearly wins and persists; after a tap/dismiss it stays hidden until a
+// different card (outside the current list) is stable.
+let displayItems = [];
+let displayPrimaryId = null;
+let pendingPrimaryId = null;
+let pendingTicks = 0;
+let blockedCardIds = new Set();
+let blockedStatusMsg = 'Hold still — scan the next card';
+let hintVisible = false;
+let lowConfidenceSince = 0;
+let requireDwellAfterBlock = false;
+
 const SCAN_INTERVAL_MS = 500;
-const SUPPRESS_MS = 5000;
 
 // Propositions appear as soon as the best match clears this floor
 const PROPOSITION_CONFIDENCE = 0.50;
+const STABLE_TICKS = 3;            // ~1.5s at the 500ms scan rate
+const CHALLENGE_MARGIN = 0.05;     // challenger must beat the primary by this
+const CHURN_MS = 3000;             // clear a frozen list that keeps flipping
 
 // Domain pre-filter: if domain classification margin is below this, search all cards
 const DOMAIN_MARGIN_THRESHOLD = 0.15;
@@ -86,6 +97,7 @@ const viewfinder = document.getElementById('viewfinder');
 const cardFrame = document.getElementById('card-frame');
 const propositionsEl = document.getElementById('propositions');
 const propositionsRow = document.getElementById('propositions-row');
+const propositionsHintEl = document.getElementById('propositions-hint');
 const propsNoneBtn = document.getElementById('btn-props-none');
 const domainPillsEl = document.getElementById('domain-pills');
 const torchBtn = document.getElementById('btn-torch');
@@ -130,12 +142,12 @@ function showTab(tabId) {
   });
   if (tabId === 'collection') {
     pauseAutoScanLoop();
-    hidePropositions();
+    resetStickyState();
     setTorch(false, false);
     renderCollection(collection, cardDB);
   } else if (tabId === 'decks') {
     pauseAutoScanLoop();
-    hidePropositions();
+    resetStickyState();
     setTorch(false, false);
     if (activeDeck) renderActiveDeckEditor();
     else showDecksListView();
@@ -151,55 +163,111 @@ navButtons.forEach(b => {
 
 // --- Continuous propositions (explicit tap to add; no auto-add) ---
 
-function hidePropositions() {
-  lastPropositionKey = '';
-  if (propositionsEl) {
-    propositionsEl.classList.add('hidden');
-    if (propositionsRow) propositionsRow.innerHTML = '';
-  }
+function updateHint(show) {
+  if (!propositionsHintEl) return;
+  if (show === hintVisible) return;
+  hintVisible = show;
+  propositionsHintEl.classList.toggle('hidden', !show);
 }
 
-function showPropositions(candidates, margin) {
-  if (!propositionsEl || !propositionsRow || !candidates?.length) return;
-  const key = candidates.map(c => c.card.id).join('|');
-  const hidden = propositionsEl.classList.contains('hidden');
-  // Re-render when the top-5 changes (so the right card can surface), but
-  // avoid rebuilding the DOM every tick when the candidates are identical.
-  if (key !== lastPropositionKey || hidden) {
-    lastPropositionKey = key;
-    propositionsRow.innerHTML = '';
-    for (const item of candidates) {
-      const c = item.card;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'candidate-btn proposition-btn';
-      btn.title = `${Math.round(item.confidence * 100)}% match`;
-      btn.innerHTML = `
-        <img src="${escapeHtml(c.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(c.name)}" />
-        <span class="candidate-name">${escapeHtml(c.name)}</span>
-        <span class="candidate-meta">${escapeHtml(c.set.toUpperCase())} · ${escapeHtml(c.number)}</span>
-      `;
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (acceptingCard) return;
-        acceptingCard = true;
-        logScanEvent('proposition-tap', c, item.confidence, margin);
-        acceptCard(c)
-          .catch((err) => {
-            console.error('Could not add card:', err);
-            setStatus('Could not add that card', true);
-          })
-          .finally(() => { acceptingCard = false; });
-        hidePropositions();
-        suppressedCardId = c.id;
-        suppressedAt = Date.now();
-        suppressHideAll = false;
-        suppressHint = `Added ${c.name} — scan the next card`;
-      });
-      propositionsRow.appendChild(btn);
-    }
-    propositionsEl.classList.remove('hidden');
+function cardStatText(card) {
+  const parts = [];
+  if (card.might != null) parts.push(`M${card.might}`);
+  if (card.power != null) parts.push(`P${card.power}`);
+  return parts.join(' · ');
+}
+
+function clearOverlay() {
+  if (propositionsEl) propositionsEl.classList.add('hidden');
+  if (propositionsRow) propositionsRow.innerHTML = '';
+  lastPropositionKey = '';
+  displayItems = [];
+  displayPrimaryId = null;
+  pendingPrimaryId = null;
+  pendingTicks = 0;
+  updateHint(false);
+}
+
+function hidePropositions() {
+  if (!propositionsEl) return;
+  if (propositionsEl.classList.contains('hidden')) {
+    updateHint(false);
+    return;
   }
+  lastPropositionKey = '';
+  propositionsEl.classList.add('hidden');
+  if (propositionsRow) propositionsRow.innerHTML = '';
+  updateHint(false);
+}
+
+function resetStickyState() {
+  clearOverlay();
+  blockedCardIds.clear();
+  lowConfidenceSince = 0;
+  requireDwellAfterBlock = false;
+}
+
+function startBlockedState(ids) {
+  for (const id of ids) if (id) blockedCardIds.add(id);
+  clearOverlay();
+  lowConfidenceSince = 0;
+  requireDwellAfterBlock = false;
+}
+
+// Render the stable list. items[0] is the primary (emphasized, "Tap to add").
+// The list is only re-rendered when its membership/order changes.
+function renderPropositions(items, margin) {
+  if (!propositionsEl || !propositionsRow || !items?.length) return;
+  const key = items.map(c => c.card.id).join('|');
+  const visible = !propositionsEl.classList.contains('hidden');
+  if (key === lastPropositionKey && visible) {
+    displayItems = items;
+    displayPrimaryId = items[0]?.card.id ?? null;
+    return;
+  }
+  lastPropositionKey = key;
+  displayItems = items;
+  displayPrimaryId = items[0]?.card.id ?? null;
+  propositionsRow.innerHTML = '';
+  items.forEach((item, index) => {
+    const c = item.card;
+    const isPrimary = index === 0;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'candidate-btn proposition-btn' + (isPrimary ? ' proposition-primary' : '');
+    btn.title = `${Math.round(item.confidence * 100)}% match`;
+    const stats = cardStatText(c);
+    btn.innerHTML = `
+      <img src="${escapeHtml(c.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(c.name)}" />
+      <span class="candidate-name">${escapeHtml(c.name)}</span>
+      <span class="candidate-meta">${escapeHtml(c.set.toUpperCase())} · ${escapeHtml(c.number)}</span>
+      ${stats ? `<span class="candidate-stats">${escapeHtml(stats)}</span>` : ''}
+      ${isPrimary ? '<span class="proposition-add">Tap to add</span>' : ''}
+    `;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (acceptingCard) return;
+      acceptingCard = true;
+      const listIds = displayItems.map(i => i.card.id);
+      logScanEvent('proposition-tap', c, item.confidence, margin);
+      acceptCard(c)
+        .then(() => {
+          // Hide and require a different card (outside this list) to become
+          // stable — only after the add actually succeeded.
+          blockedStatusMsg = `Added ${c.name} — scan the next card`;
+          startBlockedState(listIds);
+          setStatusGuarded(blockedStatusMsg);
+        })
+        .catch((err) => {
+          console.error('Could not add card:', err);
+          setStatus('Could not add that card', true);
+        })
+        .finally(() => { acceptingCard = false; });
+    });
+    propositionsRow.appendChild(btn);
+  });
+  propositionsEl.classList.remove('hidden');
+  updateHint(false);
 }
 
 async function acceptCard(card) {
@@ -527,47 +595,118 @@ async function autoScanTick() {
       }
       if (bestMatch && bestMatch.best.confidence >= 0.95) break;
     }
+    const now = Date.now();
+
     if (!bestMatch) {
-      hidePropositions();
-      lastStatusCardId = null;
-      setStatusGuarded('Hold a card inside the frame');
-      scheduleNextAutoScan();
+      if (displayItems.length) {
+        if (!lowConfidenceSince) lowConfidenceSince = now;
+        if (now - lowConfidenceSince > CHURN_MS) {
+          resetStickyState();
+          setStatusGuarded('Hold a card inside the frame');
+        } else {
+          updateHint(true);
+          setStatusGuarded('Hold steady — scanning');
+        }
+      } else {
+        hidePropositions();
+        setStatusGuarded('Hold a card inside the frame');
+      }
       return;
     }
 
     const { best, second, topCandidates } = bestMatch;
     const margin = second ? best.confidence - second.confidence : 1;
-    const now = Date.now();
     currentBestCard = best.card;
     currentBestConfidence = best.confidence;
     currentBestMargin = margin;
 
-    // After a tap or "None of these", suppress that card for a few seconds so
-    // it doesn't immediately reappear and invite a duplicate add. A tap keeps
-    // the other candidates visible; "None of these" hides the whole row.
-    const suppressionActive = !!suppressedCardId && now - suppressedAt < SUPPRESS_MS;
-    const bestSuppressed = suppressionActive && best.card.id === suppressedCardId;
-    const hideAll = bestSuppressed && suppressHideAll;
-    const candidates = suppressionActive
-      ? topCandidates.filter(c => c.card.id !== suppressedCardId)
-      : topCandidates;
-
-    if (best.confidence >= PROPOSITION_CONFIDENCE && candidates.length > 0 && !hideAll) {
-      showPropositions(candidates, margin);
-      const shown = candidates[0];
-      if (lastStatusCardId !== shown.card.id) {
-        lastStatusCardId = shown.card.id;
-        setStatusGuarded(`${Math.round(shown.confidence * 100)}% match — tap the right card`);
-      }
-    } else {
+    // After a tap or "None of these" the row stays hidden until a *different*
+    // card becomes the stable best. The whole previous list is blocked so the
+    // same scan can't reappear and invite a duplicate add. The block lasts
+    // while the blocked card is still the confident best.
+    const blockedActive = blockedCardIds.size > 0;
+    const bestBlocked = blockedCardIds.has(best.card.id);
+    if (blockedActive && bestBlocked && best.confidence >= PROPOSITION_CONFIDENCE) {
       hidePropositions();
-      if (bestSuppressed) {
-        lastStatusCardId = null;
-        setStatusGuarded(suppressHint);
-      } else if (lastStatusCardId !== null) {
-        lastStatusCardId = null;
+      updateHint(true);
+      setStatusGuarded(blockedStatusMsg);
+      return;
+    }
+    if (blockedActive && (!bestBlocked || best.confidence < PROPOSITION_CONFIDENCE)) {
+      blockedCardIds.clear();
+      requireDwellAfterBlock = true;
+    }
+
+    const candidates = topCandidates.filter(c => !blockedCardIds.has(c.card.id));
+    const rawPrimaryId = candidates[0]?.card.id ?? null;
+    const displayedPrimaryId = displayItems[0]?.card.id ?? null;
+    const displayedPrimaryConfidence = displayItems[0]?.confidence ?? 0;
+    const isChallenger = displayedPrimaryId !== null && rawPrimaryId !== displayedPrimaryId;
+
+    if (best.confidence < PROPOSITION_CONFIDENCE) {
+      if (displayItems.length) {
+        if (!lowConfidenceSince) lowConfidenceSince = now;
+        if (now - lowConfidenceSince > CHURN_MS) {
+          resetStickyState();
+          setStatusGuarded('Hold a card inside the frame');
+        } else {
+          updateHint(true);
+          setStatusGuarded('Hold steady — scanning');
+        }
+      } else {
+        hidePropositions();
         setStatusGuarded('Hold a card inside the frame');
       }
+      return;
+    }
+    lowConfidenceSince = 0;
+
+    if (!isChallenger) {
+      pendingPrimaryId = null;
+      pendingTicks = 0;
+      if (displayItems.length === 0) {
+        if (requireDwellAfterBlock) {
+          pendingPrimaryId = rawPrimaryId;
+          pendingTicks = 1;
+          updateHint(true);
+          setStatusGuarded('Hold steady — scanning');
+          return;
+        }
+        renderPropositions(candidates.slice(0, 5), margin);
+        requireDwellAfterBlock = false;
+        setStatusGuarded(`${Math.round(best.confidence * 100)}% match — tap the right card`);
+      } else {
+        updateHint(false);
+        setStatusGuarded(`${Math.round(best.confidence * 100)}% match — tap the right card`);
+      }
+      return;
+    }
+
+    // A challenger is outranking the displayed primary. It must clear the
+    // confidence floor, beat the current primary by the margin, and hold that
+    // lead for several scans before the list is allowed to move.
+    const challengerMargin = best.confidence - displayedPrimaryConfidence;
+    const challengerQualifies =
+      best.confidence >= PROPOSITION_CONFIDENCE &&
+      displayedPrimaryConfidence >= PROPOSITION_CONFIDENCE &&
+      challengerMargin >= CHALLENGE_MARGIN;
+
+    if (challengerQualifies && pendingPrimaryId === rawPrimaryId) {
+      pendingTicks += 1;
+    } else {
+      pendingPrimaryId = rawPrimaryId;
+      pendingTicks = challengerQualifies ? 1 : 0;
+    }
+
+    if (pendingTicks >= STABLE_TICKS) {
+      renderPropositions(candidates.slice(0, 5), margin);
+      pendingPrimaryId = null;
+      pendingTicks = 0;
+      requireDwellAfterBlock = false;
+      setStatusGuarded(`${Math.round(best.confidence * 100)}% match — tap the right card`);
+    } else {
+      updateHint(true);
+      setStatusGuarded('Hold steady — scanning');
     }
   } catch (e) {
     console.error('Auto-scan error:', e);
@@ -598,7 +737,7 @@ function pauseAutoScanLoop() {
 
 manualBtn.addEventListener('click', () => {
   pauseAutoScanLoop();
-  hidePropositions();
+  resetStickyState();
   manualInput.value = '';
   manualError.classList.add('hidden');
   manualDialog.showModal();
@@ -644,6 +783,7 @@ domainPillsEl?.querySelectorAll('.pill').forEach(pill => {
     try { localStorage.setItem(DOMAIN_STORAGE_KEY, domain); } catch (_) {}
     applyDomainPills();
     logScanEvent('domain-switch', null, null, null);
+    resetStickyState();
     triggerImmediateScan();
   });
 });
@@ -651,15 +791,16 @@ domainPillsEl?.querySelectorAll('.pill').forEach(pill => {
 propsNoneBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
   logScanEvent('proposition-dismiss', currentBestCard, currentBestConfidence, currentBestMargin);
-  if (currentBestCard) {
-    suppressedCardId = currentBestCard.id;
-    suppressedAt = Date.now();
-    suppressHideAll = true;
-    suppressHint = 'None of these — keep scanning';
+  const ids = displayItems.length
+    ? displayItems.map(i => i.card.id)
+    : [currentBestCard?.id].filter(Boolean);
+  if (ids.length) {
+    blockedStatusMsg = 'None of these — scan the next card';
+    startBlockedState(ids);
+  } else {
+    resetStickyState();
   }
-  hidePropositions();
-  lastStatusCardId = null;
-  setStatus('None of these — keep scanning');
+  setStatus('None of these — scan the next card');
 });
 
 applyDomainPills();
