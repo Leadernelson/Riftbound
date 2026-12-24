@@ -75,7 +75,7 @@ main { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: 
   overflow: hidden;
   border: 1px solid var(--border);
 }
-#scanner-video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+#scanner-video { width: 100%; height: 100%; object-fit: cover; }
 #scanner-canvas { display: none; }
 .frame-overlay {
   position: absolute; inset: 0;
