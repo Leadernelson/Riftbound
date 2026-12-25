@@ -245,6 +245,97 @@ export function renderBuildOptions(options, state, onPickOption) {
   }
 }
 
+// --- Recommended builds: collection-first deck suggestions ---
+
+export function renderAutoBuildOptions(options, state, onPickOption, onScan, onBack) {
+  const listEl = document.getElementById('auto-build-list');
+  const subEl = document.getElementById('auto-build-sub');
+  const summary = state?.summary || null;
+  const noOwnedLegends = state?.noOwnedLegends ?? false;
+
+  if (subEl) {
+    subEl.textContent = options?.length
+      ? 'Suggested decks built around the cards you own, ranked by how much of each deck you already own.'
+      : summary?.totalCards
+        ? 'Add some Units, Spells, or Gear to your collection to get recommended builds.'
+        : 'Scan some cards to get recommended builds.';
+  }
+
+  if (!listEl) return;
+  listEl.innerHTML = '';
+
+  if (!options?.length) {
+    const empty =
+      summary?.totalCards === 0
+        ? 'Your collection is empty. Scan some cards to get recommended builds.'
+        : "Your collection doesn't have any Units, Spells, or Gear yet. Add a few main-deck cards and we'll suggest builds.";
+    const emptyRow = document.createElement('div');
+    emptyRow.className = 'deck-row partial';
+    emptyRow.innerHTML = `
+      <div class="deck-info">
+        <div class="deck-name">No recommended builds yet</div>
+        <div class="deck-sub">${escapeHtml(empty)}</div>
+      </div>
+      <button type="button" class="btn primary btn-sm" data-auto-scan>Scan cards</button>
+    `;
+    emptyRow.querySelector('[data-auto-scan]').addEventListener('click', onScan);
+    listEl.appendChild(emptyRow);
+    return;
+  }
+
+  if (noOwnedLegends) {
+    const note = document.createElement('div');
+    note.className = 'build-note';
+    note.innerHTML = `
+      <span>No Legends owned yet. These picks choose the Legend that best fits your collection and mark it as not owned — you'll need that Legend (and a matching Chosen Champion) to play. Everything else is built from your cards.</span>
+      <span class="build-note-actions">
+        <button type="button" class="btn outline btn-sm" data-auto-scan>Scan cards</button>
+        <button type="button" class="btn outline btn-sm" data-auto-back>All Legends</button>
+      </span>
+    `;
+    note.querySelector('[data-auto-scan]').addEventListener('click', onScan);
+    note.querySelector('[data-auto-back]')?.addEventListener('click', onBack);
+    listEl.appendChild(note);
+  }
+
+  const byId = cardDB?.byId || new Map((cardDB?.cards || []).map(c => [c.id, c]));
+
+  for (const opt of options) {
+    const { legend, deck, validation, ownership, ownedLegend, reason } = opt;
+    const champion = deck.chosenChampionId ? byId.get(deck.chosenChampionId) : null;
+    const canBuildNow = validation.legal && ownership.missingCount === 0;
+    const badgeText = canBuildNow
+      ? 'Can build now'
+      : validation.legal
+        ? `Missing ${ownership.missingCount}`
+        : 'Illegal';
+    const badgeClass = canBuildNow ? 'buildable' : validation.legal ? 'partial' : 'illegal';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `deck-row clickable build-option ${canBuildNow ? 'buildable' : validation.legal ? 'partial' : 'illegal'}`;
+    btn.setAttribute('aria-label', `Build recommended deck for ${legend.name}`);
+    btn.innerHTML = `
+      <div class="deck-header">
+        <img class="deck-thumb" src="${escapeHtml(legend.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(legend.name)}" loading="lazy" />
+        <div class="deck-info">
+          <div class="deck-name">${escapeHtml(legend.name)}</div>
+          <div class="deck-sub">Champion: ${escapeHtml(champion ? champion.name : '—')}
+            <span class="own-tag ${ownedLegend ? 'owned' : 'missing'}">${ownedLegend ? 'Legend owned' : 'Legend not owned'}</span>
+          </div>
+          ${renderDomainPills(getCardDomains(legend))}
+        </div>
+        <div class="deck-badge ${badgeClass}">${badgeText}</div>
+      </div>
+      ${progressBar(ownership.completeness, canBuildNow ? '' : 'partial')}
+      <div class="deck-stats">You own ${ownership.ownedCount}/${ownership.totalCount} · ${ownership.missingCount} missing (${ownership.missingList.length} unique)</div>
+      <div class="deck-meta">${escapeHtml(reason || '')}</div>
+    `;
+    btn.addEventListener('click', () => onPickOption(opt));
+    listEl.appendChild(btn);
+  }
+}
+
 // --- Deck Editor: status summary, slot chips, banner & rule errors ---
 
 export function renderDeckEditorSummary(deck, coll, cdb, opts = {}) {

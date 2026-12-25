@@ -221,6 +221,17 @@
             <p class="view-sub" id="build-sub">
               Pick a Legend — we'll suggest a legal 40-card deck from the cards you own.
             </p>
+            <div class="auto-build-entry">
+              <div class="auto-build-entry-text">
+                <div class="auto-build-entry-title">Recommended builds</div>
+                <div class="auto-build-entry-sub">
+                  Suggested decks built around the cards you own.
+                </div>
+              </div>
+              <button class="btn primary btn-sm" id="btn-auto-build" type="button">
+                Suggested builds
+              </button>
+            </div>
             <div class="browser-controls">
               <input
                 type="search"
@@ -237,6 +248,20 @@
               <button class="pill" type="button" data-filter="legal">Legal now</button>
             </div>
             <div class="deck-list" id="build-list"></div>
+          </div>
+
+          <!-- Recommended builds: collection-first suggestions -->
+          <div id="auto-build-view" class="decks-view hidden">
+            <div class="auto-build-header">
+              <button class="btn outline btn-sm" id="btn-auto-back" type="button">← Legends</button>
+              <h3 class="picker-title">Recommended builds</h3>
+              <button class="btn outline btn-sm" id="btn-auto-scan" type="button">Scan more</button>
+            </div>
+            <p class="view-sub" id="auto-build-sub">
+              Suggested decks built around the cards you own, ranked by how much of each deck you
+              already own.
+            </p>
+            <div class="deck-list" id="auto-build-list"></div>
           </div>
 
           <!-- Deck editor view -->

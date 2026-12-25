@@ -467,6 +467,61 @@ main {
   font-size: 14px;
 }
 
+.auto-build-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+}
+.auto-build-entry-text {
+  min-width: 0;
+}
+.auto-build-entry-title {
+  font-weight: 700;
+  font-size: 14px;
+}
+.auto-build-entry-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.auto-build-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.auto-build-header .picker-title {
+  flex: 1;
+  margin: 0 4px;
+}
+.build-note {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid #b45309;
+  color: #fcd34d;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.build-note button {
+  flex-shrink: 0;
+}
+.build-note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
 .deck-list {
   display: flex;
   flex-direction: column;

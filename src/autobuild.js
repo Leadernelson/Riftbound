@@ -1,6 +1,7 @@
 // Collection-driven deck proposals (auto-build) for Riftbound.
 import {
   MAIN_DECK_SIZE,
+  RUNE_DECK_SIZE,
   BATTLEFIELD_COUNT,
   MAX_SIGNATURE_CARDS,
   normalizeCardName,
@@ -153,7 +154,10 @@ export function buildSuggestedDeck(legend, cardDB, collection = [], name = null)
     collection
   );
   const addRunes = (domain, count) => {
-    const rune = runeCards.find(r => getCardDomains(r).includes(domain));
+    const ownedRune = runeCards.find(
+      r => (ownedMap.get(normalizeCardName(r.name)) || 0) > 0 && getCardDomains(r).includes(domain)
+    );
+    const rune = ownedRune || runeCards.find(r => getCardDomains(r).includes(domain));
     if (rune) deck.runeDeck[rune.id] = (deck.runeDeck[rune.id] || 0) + count;
   };
   const domains = legendDomains.length ? legendDomains : ['Colorless'];
@@ -210,4 +214,109 @@ export function getLegendOptions(cardDB, collection = []) {
       a.legend.name.localeCompare(b.legend.name)
   );
   return options;
+}
+
+function countOwnedSection(section, collection, cardDB) {
+  const ownedMap = ownershipByName(collection);
+  let owned = 0;
+  for (const [id, qty] of Object.entries(section || {})) {
+    if (!(qty > 0)) continue;
+    const card = cardDB?.byId?.get(id);
+    if (!card) continue;
+    owned += Math.min(qty, ownedMap.get(normalizeCardName(card.name)) || 0);
+  }
+  return owned;
+}
+
+function countOwnedBattlefields(deck, collection, cardDB) {
+  const ownedMap = ownershipByName(collection);
+  return (deck?.battlefields || []).filter(id => {
+    const card = cardDB?.byId?.get(id);
+    return Boolean(card) && (ownedMap.get(normalizeCardName(card.name)) || 0) > 0;
+  }).length;
+}
+
+export function getCollectionBuildSummary(cardDB, collection = []) {
+  if (!cardDB) {
+    return { totalCards: 0, ownedLegends: 0, usableMainCards: 0, domains: [] };
+  }
+  const ownedMap = ownershipByName(collection);
+  const legendNames = new Set();
+  const mainNames = new Set();
+  const domains = new Set();
+  let totalCards = 0;
+
+  for (const entry of collection || []) totalCards += entry.count || 1;
+  for (const card of cardDB.cards || []) {
+    if ((ownedMap.get(normalizeCardName(card.name)) || 0) <= 0) continue;
+    if (card.type === 'Legend') legendNames.add(normalizeCardName(card.name));
+    if (isMainDeckCard(card) && !isBannedCard(card, cardDB)) {
+      mainNames.add(normalizeCardName(card.name));
+      for (const domain of getCardDomains(card)) {
+        if (domain && domain !== 'Colorless') domains.add(domain);
+      }
+    }
+  }
+
+  return {
+    totalCards,
+    ownedLegends: legendNames.size,
+    usableMainCards: mainNames.size,
+    domains: [...domains].sort()
+  };
+}
+
+function describeFit(opt) {
+  const domains = getCardDomains(opt.legend).filter(d => d && d !== 'Colorless');
+  const bits = [];
+  if (domains.length) bits.push(domains.join(' + '));
+  bits.push(`${opt.ownedMain}/${MAIN_DECK_SIZE} main`);
+  bits.push(`${opt.ownedRunes}/${RUNE_DECK_SIZE} runes`);
+  bits.push(`${opt.ownedBattlefields}/${BATTLEFIELD_COUNT} battlefields`);
+  return bits.join(' · ');
+}
+
+/**
+ * Up to `limit` full deck suggestions chosen for the collection rather than
+ * for a specific Legend. Each option uses the same deck shape as
+ * buildSuggestedDeck (40 main / 12 runes / 3 battlefields) and includes the
+ * Legend, Chosen Champion, and ownership metadata. Returns [] when the
+ * collection has no usable main-deck cards (or no card database).
+ */
+export function getCollectionBuildOptions(cardDB, collection = [], limit = 3) {
+  if (!cardDB) return [];
+  const summary = getCollectionBuildSummary(cardDB, collection);
+  if (summary.usableMainCards === 0) return [];
+
+  const scored = getLegendOptions(cardDB, collection).map(opt => {
+    const ownedMain = countOwnedSection(opt.deck.mainDeck, collection, cardDB);
+    const ownedRunes = countOwnedSection(opt.deck.runeDeck, collection, cardDB);
+    const ownedBattlefields = countOwnedBattlefields(opt.deck, collection, cardDB);
+    const enriched = {
+      ...opt,
+      ownedMain,
+      ownedRunes,
+      ownedBattlefields,
+      ownedCards: opt.ownership.ownedCount
+    };
+    return { ...enriched, reason: describeFit(enriched) };
+  });
+
+  scored.sort(
+    (a, b) =>
+      b.ownedCards - a.ownedCards ||
+      a.ownership.missingCount - b.ownership.missingCount ||
+      Number(b.ownedLegend) - Number(a.ownedLegend) ||
+      a.legend.name.localeCompare(b.legend.name)
+  );
+
+  const top = scored.slice(0, Math.max(0, limit));
+  // Guardrail: if the user owns a Legend but none of the best collection fits
+  // uses it, keep one slot for the best build that does, so the list always
+  // offers a playable option when possible.
+  if (limit > 0 && !top.some(o => o.ownedLegend)) {
+    const ownedBest = scored.find(o => o.ownedLegend);
+    if (ownedBest) top[top.length - 1] = ownedBest;
+  }
+  return top;
 }

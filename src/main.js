@@ -23,11 +23,16 @@ import {
   validateDeck,
   migrateDeck
 } from './decks.js';
-import { getLegendOptions } from './autobuild.js';
+import {
+  getCollectionBuildOptions,
+  getCollectionBuildSummary,
+  getLegendOptions
+} from './autobuild.js';
 import {
   renderCollection,
   renderDecksList,
   renderBuildOptions,
+  renderAutoBuildOptions,
   renderDeckEditorSummary,
   renderEditorDecklist,
   renderCardBrowser,
@@ -166,6 +171,10 @@ const browserTypePills = document.querySelectorAll('#browser-type-pills .pill');
 const championDialog = document.getElementById('champion-dialog');
 const championDialogError = document.getElementById('champion-dialog-error');
 const championCancelBtn = document.getElementById('btn-champion-cancel');
+const autoBuildView = document.getElementById('auto-build-view');
+const btnAutoBuild = document.getElementById('btn-auto-build');
+const btnAutoBack = document.getElementById('btn-auto-back');
+const btnAutoScan = document.getElementById('btn-auto-scan');
 
 // Tab navigation
 const navButtons = document.querySelectorAll('.nav');
@@ -966,15 +975,35 @@ function showDecksListView() {
   if (cardDB) renderDecksList(decks, collection, cardDB, openDeckEditor);
 }
 
-function showBuildView(mode = 'new') {
-  buildMode = mode;
-  lastDecksSubview = 'build';
-  decksListView.classList.add('hidden');
-  deckEditorView.classList.add('hidden');
-  buildView.classList.remove('hidden');
+function renderRecommendedBuilds() {
+  if (!cardDB) return;
+  const summary = getCollectionBuildSummary(cardDB, collection);
+  const options = getCollectionBuildOptions(cardDB, collection, 3);
+  renderAutoBuildOptions(
+    options,
+    { summary, noOwnedLegends: summary.ownedLegends === 0 },
+    handlePickBuildOption,
+    () => {
+      pendingBuildReturn = true;
+      showTab('scan');
+    },
+    () => showLegendsBuildView('new')
+  );
+}
+
+function showRecommendedBuilds() {
+  if (!cardDB) return;
+  buildView.classList.add('hidden');
+  autoBuildView.classList.remove('hidden');
   syncModeSwitch(true);
   btnModeSaved.classList.remove('active');
   btnModeBuild.classList.add('active');
+  renderRecommendedBuilds();
+}
+
+function showLegendsBuildView(mode = 'new') {
+  autoBuildView.classList.add('hidden');
+  buildView.classList.remove('hidden');
   buildBackBtn.classList.toggle('hidden', mode !== 'change');
   buildTitle.textContent = mode === 'change' ? 'Change Legend' : 'Build from your collection';
   buildSearchInput.value = buildState.query;
@@ -990,6 +1019,29 @@ function showBuildView(mode = 'new') {
   }
   legendOptions = computeLegendOptions();
   renderBuildOptions(legendOptions, buildState, handlePickBuildOption);
+}
+
+function showBuildView(mode = 'new') {
+  buildMode = mode;
+  lastDecksSubview = 'build';
+  decksListView.classList.add('hidden');
+  deckEditorView.classList.add('hidden');
+  syncModeSwitch(true);
+  btnModeSaved.classList.remove('active');
+  btnModeBuild.classList.add('active');
+
+  if (!cardDB) {
+    buildView.classList.remove('hidden');
+    autoBuildView.classList.add('hidden');
+    buildBackBtn.classList.toggle('hidden', mode !== 'change');
+    buildTitle.textContent = mode === 'change' ? 'Change Legend' : 'Build from your collection';
+    document.getElementById('build-list').innerHTML = '<p class="empty">Loading card database…</p>';
+    return;
+  }
+
+  const summary = getCollectionBuildSummary(cardDB, collection);
+  if (mode === 'new' && summary.ownedLegends === 0) showRecommendedBuilds();
+  else showLegendsBuildView(mode);
 }
 
 function handlePickBuildOption(opt) {
@@ -1009,6 +1061,7 @@ function handlePickBuildOption(opt) {
     activeDeck.battlefields = proposal.battlefields;
     markDirty();
     buildView.classList.add('hidden');
+    autoBuildView.classList.add('hidden');
     deckEditorView.classList.remove('hidden');
     syncModeSwitch(false);
     resetBrowserState('All');
@@ -1019,7 +1072,8 @@ function handlePickBuildOption(opt) {
         (opt.ownership.missingCount
           ? `${opt.ownership.missingCount} cards missing from your collection.`
           : 'you own every card.') +
-        ' Not saved yet.'
+        ' Not saved yet.' +
+        (opt.ownedLegend ? '' : " The suggested Legend is not owned — you'll need it to play.")
     );
     return;
   }
@@ -1032,14 +1086,16 @@ function handlePickBuildOption(opt) {
   editorTab = 'cards';
   resetBrowserState('All');
   buildView.classList.add('hidden');
+  autoBuildView.classList.add('hidden');
   decksListView.classList.add('hidden');
   deckEditorView.classList.remove('hidden');
   syncModeSwitch(false);
   renderActiveDeckEditor();
   setEditorNotice(
-    opt.ownership.missingCount
+    (opt.ownership.missingCount
       ? `Suggested build for ${opt.legend.name} — ${opt.ownership.missingCount} cards missing from your collection. Review and Save.`
-      : `Suggested build for ${opt.legend.name} — all cards owned. Review and Save.`
+      : `Suggested build for ${opt.legend.name} — all cards owned. Review and Save.`) +
+      (opt.ownedLegend ? '' : " The suggested Legend is not owned — you'll need it to play.")
   );
   if (!activeDeck.chosenChampionId) openChampionDialog(true);
 }
@@ -1350,6 +1406,15 @@ buildFilters.forEach(pill => {
 });
 
 buildScanMoreBtn?.addEventListener('click', () => {
+  pendingBuildReturn = true;
+  showTab('scan');
+});
+
+btnAutoBuild?.addEventListener('click', () => showRecommendedBuilds());
+
+btnAutoBack?.addEventListener('click', () => showLegendsBuildView('new'));
+
+btnAutoScan?.addEventListener('click', () => {
   pendingBuildReturn = true;
   showTab('scan');
 });

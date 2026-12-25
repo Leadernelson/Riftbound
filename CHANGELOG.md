@@ -20,6 +20,7 @@ and this project adheres to
   code of conduct, security policy, support guide, issue forms, pull request
   template, Dependabot config, and code owners.
 - Social preview image and app screenshots under `docs/`.
+- Recommended builds: up to three collection-first deck suggestions ranked by owned cards, automatic Legend selection when none is owned (marked "Legend not owned — you'll need 1 to play"), Recommended as the default in that case, and empty/no-main-deck states that avoid filler suggestions.
 
 ### Changed
 

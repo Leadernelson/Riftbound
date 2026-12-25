@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import * as D from '../src/decks.js';
-import { buildSuggestedDeck, getLegendOptions } from '../src/autobuild.js';
+import {
+  buildSuggestedDeck,
+  getCollectionBuildOptions,
+  getCollectionBuildSummary,
+  getLegendOptions
+} from '../src/autobuild.js';
 import { createTestCardDB, normalizeName } from './helpers/carddb.js';
 
 let cardDB;
@@ -163,5 +168,119 @@ describe('owned-first deck proposals', () => {
     for (const bf of chosenBattlefields) {
       expect(deck.battlefields).toContain(bf.id);
     }
+  });
+});
+
+function getRecommendedFixtures() {
+  const target = emptyOptions.find(o => o.legend.name === 'Boy Who Shattered Time');
+  const fullCollection = collectionFromDeck(target.deck);
+  return {
+    fullCollection,
+    noLegendCollection: fullCollection.filter(c => c.type !== 'Legend')
+  };
+}
+
+describe('recommended collection builds', () => {
+  it('ranks suggestions by owned cards and returns the best fits', () => {
+    const { fullCollection } = getRecommendedFixtures();
+    const recs = getCollectionBuildOptions(cardDB, fullCollection, 3);
+    expect(recs).toHaveLength(3);
+    expect(recs[0].legend.name).toBe('Boy Who Shattered Time');
+    expect(recs[0].ownedLegend).toBe(true);
+    expect(recs[0].ownership.missingCount).toBe(0);
+    expect(recs[0].ownedCards).toBe(56);
+    for (let i = 1; i < recs.length; i++) {
+      expect(recs[i - 1].ownedCards).toBeGreaterThanOrEqual(recs[i].ownedCards);
+    }
+    expect(recs[0].reason).toContain('/40 main');
+    expect(recs[0].reason).toContain('/12 runes');
+    expect(recs[0].reason).toContain('/3 battlefields');
+  });
+
+  it('suggests a Legend when none is owned and flags it as not owned', () => {
+    const { noLegendCollection } = getRecommendedFixtures();
+    const recs = getCollectionBuildOptions(cardDB, noLegendCollection, 3);
+    expect(recs).toHaveLength(3);
+    expect(recs[0].legend.name).toBe('Boy Who Shattered Time');
+    expect(recs[0].ownedLegend).toBe(false);
+    expect(recs[0].ownership.missingCount).toBe(1);
+    expect(recs[0].validation.legal).toBe(true);
+    expect(recs[0].reason).toContain('40/40 main');
+  });
+
+  it('returns no recommendations for an empty collection or one with no main-deck cards', () => {
+    expect(getCollectionBuildOptions(cardDB, [])).toEqual([]);
+    expect(getCollectionBuildSummary(cardDB, [])).toMatchObject({
+      totalCards: 0,
+      ownedLegends: 0,
+      usableMainCards: 0
+    });
+
+    const runesOnly = cardDB.cards
+      .filter(c => c.type === 'Rune')
+      .slice(0, 3)
+      .map(c => ({ ...c, count: 1 }));
+    expect(getCollectionBuildOptions(cardDB, runesOnly)).toEqual([]);
+    expect(getCollectionBuildSummary(cardDB, runesOnly).usableMainCards).toBe(0);
+  });
+
+  it('counts owned Legends and usable main-deck names in the summary', () => {
+    const { fullCollection } = getRecommendedFixtures();
+    const summary = getCollectionBuildSummary(cardDB, fullCollection);
+    expect(summary.ownedLegends).toBe(1);
+    expect(summary.usableMainCards).toBeGreaterThan(0);
+    expect(summary.totalCards).toBe(fullCollection.reduce((sum, c) => sum + (c.count || 1), 0));
+  });
+
+  it('reserves a slot for the best build that uses an owned Legend', () => {
+    const ownedLegend = emptyOptions.find(o => o.legend.name === 'Boy Who Shattered Time');
+    // Own the Legend but none of its cards, then add three other complete
+    // decks (minus their Legends) so their suggestions outrank it.
+    const collection = [{ ...ownedLegend.legend, count: 1 }];
+    const others = emptyOptions
+      .filter(o => o.legend.name !== 'Boy Who Shattered Time')
+      .filter(o => {
+        const ownDomains = D.getCardDomains(ownedLegend.legend).filter(d => d && d !== 'Colorless');
+        const otherDomains = D.getCardDomains(o.legend).filter(d => d && d !== 'Colorless');
+        return otherDomains.some(d => !ownDomains.includes(d));
+      })
+      .slice(0, 3);
+    for (const other of others) {
+      for (const [id, qty] of Object.entries(other.deck.mainDeck)) {
+        const card = cardDB.byId.get(id);
+        const existing = collection.find(c => normalizeName(c.name) === normalizeName(card.name));
+        if (existing) existing.count += qty;
+        else collection.push({ ...card, count: qty });
+      }
+      for (const [id, qty] of Object.entries(other.deck.runeDeck)) {
+        const card = cardDB.byId.get(id);
+        const existing = collection.find(c => normalizeName(c.name) === normalizeName(card.name));
+        if (existing) existing.count += qty;
+        else collection.push({ ...card, count: qty });
+      }
+      for (const id of other.deck.battlefields) {
+        const card = cardDB.byId.get(id);
+        const existing = collection.find(c => normalizeName(c.name) === normalizeName(card.name));
+        if (existing) existing.count += 1;
+        else collection.push({ ...card, count: 1 });
+      }
+    }
+
+    const ranked = getLegendOptions(cardDB, collection)
+      .map(o => ({ ...o, ownedCards: o.ownership.ownedCount }))
+      .sort(
+        (a, b) =>
+          b.ownedCards - a.ownedCards ||
+          a.ownership.missingCount - b.ownership.missingCount ||
+          Number(b.ownedLegend) - Number(a.ownedLegend) ||
+          a.legend.name.localeCompare(b.legend.name)
+      );
+    expect(ranked.slice(0, 3).every(o => !o.ownedLegend)).toBe(true);
+
+    const recs = getCollectionBuildOptions(cardDB, collection, 3);
+    expect(recs).toHaveLength(3);
+    const owned = recs.find(o => o.ownedLegend);
+    expect(owned).toBeTruthy();
+    expect(owned.legend.name).toBe('Boy Who Shattered Time');
   });
 });
