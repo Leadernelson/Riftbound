@@ -1,5 +1,5 @@
 {
-  "name": "riftbound-collection",
+  "name": "eep-decks",
   "description": "Offline-first PWA for scanning Riftbound cards, tracking your collection, and building legal Constructed decks from what you own.",
   "private": true,
   "version": "0.1.0",

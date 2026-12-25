@@ -1,6 +1,6 @@
-# Contributing to Riftbound
+# Contributing to Eep
 
-Thanks for your interest in improving Riftbound! Contributions of all sizes are
+Thanks for your interest in improving Eep! Contributions of all sizes are
 welcome — bug reports, card-data fixes, documentation, tests, and features.
 
 By participating, you agree to follow our [Code of Conduct](CODE_OF_CONDUCT.md).

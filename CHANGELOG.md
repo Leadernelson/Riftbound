@@ -21,6 +21,13 @@ and this project adheres to
   template, Dependabot config, and code owners.
 - Social preview image and app screenshots under `docs/`.
 
+### Changed
+
+- Renamed the app identity to **Eep** so the project does not use Riot Games'
+  Riftbound trademark as its name. The GitHub repository name, Pages URL, and
+  local storage keys are unchanged; descriptive references to Riftbound remain,
+  along with updated trademark attribution.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added

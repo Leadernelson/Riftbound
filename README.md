@@ -1,15 +1,15 @@
-# Riftbound — Decks I Can Build
+# Eep — Decks I Can Build
 
 [![CI](https://github.com/Leadernelson/Riftbound/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Leadernelson/Riftbound/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![PWA](https://img.shields.io/badge/PWA-offline--ready-5a0fc8)](https://leadernelson.github.io/Riftbound/)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](package.json)
 
-A lightweight, offline-first Progressive Web App (PWA) for scanning physical **Riftbound** cards with your phone camera, tracking your collection locally in IndexedDB, and building legal Constructed decks from what you own.
+A lightweight, offline-first Progressive Web App (PWA) for scanning physical **Riftbound™** cards with your phone camera, tracking your collection locally in IndexedDB, and building legal Constructed decks from what you own.
 
 **Live app:** https://leadernelson.github.io/Riftbound/
 
-![Riftbound social preview](docs/social-preview.png)
+![Eep social preview](docs/social-preview.png)
 
 ---
 
@@ -195,4 +195,6 @@ branching, commit style, and pull request expectations. Please also follow the
 
 ## License
 
-The original code and assets in this repository are licensed under the [MIT License](LICENSE). Riftbound, its card data, card images, and related trademarks and copyrights belong to Riot Games. This is an unofficial fan project and is not endorsed by or affiliated with Riot Games.
+The original code and assets in this repository are licensed under the [MIT License](LICENSE).
+
+Riftbound is a trademark of Riot Games. Riftbound card data, card images, and related trademarks and copyrights belong to Riot Games. Eep is an unofficial fan project, not affiliated with or endorsed by Riot Games.
