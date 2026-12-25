@@ -1,16 +1,30 @@
 import { openCollectionDB, addCardToCollection, getCollection, getDecks, saveDeck, deleteDeck } from './db.js';
 import { loadCardDB, findCardByOcr, parseOcr } from './cards.js';
 import { loadCardHashes, computeFrameDescriptor, matchCardFrame, classifyDomain } from './matcher.js';
-import { createEmptyDeck, exportDeckText, applyRuneSplit, normalizeCardName, MAX_COPIES_PER_NAME, RUNE_DECK_SIZE, BATTLEFIELD_COUNT } from './decks.js';
+import {
+  createEmptyDeck,
+  exportDeckText,
+  exportMissingText,
+  applyRuneSplit,
+  addCardToDeck,
+  removeCardFromDeck,
+  setChosenChampion,
+  validateDeck,
+  migrateDeck,
+} from './decks.js';
+import { buildSuggestedDeck, getLegendOptions } from './autobuild.js';
 import {
   renderCollection,
   renderDecksList,
-  renderLegendGrid,
+  renderBuildOptions,
   renderDeckEditorSummary,
   renderEditorDecklist,
   renderCardBrowser,
+  renderEditorMissing,
+  renderChampionDialog,
   showScanResult,
   setStatus,
+  setRefs,
   escapeHtml,
 } from './ui.js';
 
@@ -19,19 +33,20 @@ let hashDB = null;
 let collection = []; // array of { ...card, count }
 let decks = [];
 let activeDeck = null;
-let saveDeckTimer = null;
+let editorDirty = false;
+let editorTab = 'cards';
+let buildMode = 'new'; // 'new' | 'change'
+let buildState = { query: '', filter: 'all' };
+let legendOptions = [];
+let pendingBuildReturn = false;
+let lastDecksSubview = 'list'; // 'list' | 'build'
+let noticeTimer = null;
 const browserState = {
   type: 'All',
   query: '',
   ownedOnly: false,
   limit: 60,
 };
-const legendPickerState = {
-  domain: 'All',
-  query: '',
-};
-let legendPickerMode = 'new'; // 'new' | 'change'
-let editorTab = 'add';
 let scannerActive = false;
 let videoStream = null;
 let videoTrack = null;
@@ -110,29 +125,45 @@ const manualError = document.getElementById('manual-error');
 const rescanBtn = document.getElementById('btn-rescan');
 
 // Deck builder elements
+const decksModeSwitch = document.getElementById('decks-mode-switch');
+const btnModeSaved = document.getElementById('btn-mode-saved');
+const btnModeBuild = document.getElementById('btn-mode-build');
 const decksListView = document.getElementById('decks-list-view');
-const legendPickerView = document.getElementById('legend-picker-view');
-const legendBackBtn = document.getElementById('btn-legend-back');
-const legendSearchInput = document.getElementById('legend-search');
-const legendDomainPills = document.querySelectorAll('#legend-domain-pills .pill');
+const buildView = document.getElementById('build-view');
+const buildBackBtn = document.getElementById('btn-build-back');
+const buildTitle = document.getElementById('build-title');
+const buildSearchInput = document.getElementById('build-search');
+const buildScanMoreBtn = document.getElementById('btn-scan-more');
+const buildFilters = document.querySelectorAll('#build-filters .pill');
 const deckEditorView = document.getElementById('deck-editor-view');
 const newDeckBtn = document.getElementById('btn-new-deck');
 const editorBackBtn = document.getElementById('btn-editor-back');
 const editorNameInput = document.getElementById('editor-deck-name');
+const editorSaveBtn = document.getElementById('btn-editor-save');
 const editorCopyBtn = document.getElementById('btn-editor-copy');
 const editorDeleteBtn = document.getElementById('btn-editor-delete');
 const editorCardsPane = document.getElementById('editor-cards-pane');
 const editorAddPane = document.getElementById('editor-add-pane');
+const editorMissingPane = document.getElementById('editor-missing-pane');
 const editorTabBtns = document.querySelectorAll('[data-editor-tab]');
 const browserSearchInput = document.getElementById('browser-search');
 const browserOwnedCheckbox = document.getElementById('browser-owned-only');
 const browserTypePills = document.querySelectorAll('#browser-type-pills .pill');
+const championDialog = document.getElementById('champion-dialog');
+const championDialogError = document.getElementById('champion-dialog-error');
+const championCancelBtn = document.getElementById('btn-champion-cancel');
 
 // Tab navigation
 const navButtons = document.querySelectorAll('.nav');
 const panels = document.querySelectorAll('.panel');
 
 function showTab(tabId) {
+  // Guard unsaved editor changes when leaving the Decks tab
+  if (currentTab === 'decks' && tabId !== 'decks' && activeDeck && editorDirty) {
+    if (!confirm('You have unsaved changes to this deck. Leave without saving?')) return;
+    activeDeck = null;
+    editorDirty = false;
+  }
   currentTab = tabId;
   navButtons.forEach(b => {
     b.ariaPressed = b.dataset.tab === tabId ? 'true' : 'false';
@@ -141,6 +172,7 @@ function showTab(tabId) {
     p.classList.toggle('active', p.id === `panel-${tabId}`);
   });
   if (tabId === 'collection') {
+    pendingBuildReturn = false;
     pauseAutoScanLoop();
     resetStickyState();
     setTorch(false, false);
@@ -150,7 +182,12 @@ function showTab(tabId) {
     resetStickyState();
     setTorch(false, false);
     if (activeDeck) renderActiveDeckEditor();
-    else showDecksListView();
+    else if (pendingBuildReturn) {
+      pendingBuildReturn = false;
+      showBuildView('new');
+    } else if (cardDB && (decks.length === 0 || lastDecksSubview === 'build')) {
+      showBuildView('new');
+    } else showDecksListView();
   } else if (tabId === 'scan') {
     if (torchEnabled && torchSupported) setTorch(true, false);
     startAutoScanLoop();
@@ -158,7 +195,10 @@ function showTab(tabId) {
 }
 
 navButtons.forEach(b => {
-  b.addEventListener('click', () => showTab(b.dataset.tab));
+  b.addEventListener('click', () => {
+    if (b.dataset.tab !== 'decks') pendingBuildReturn = false;
+    showTab(b.dataset.tab);
+  });
 });
 
 // --- Continuous propositions (explicit tap to add; no auto-add) ---
@@ -834,263 +874,454 @@ manualAdd.addEventListener('click', async () => {
 
 // --- Deck Builder ---
 
-function scheduleSaveActiveDeck() {
-  if (!activeDeck) return;
-  if (saveDeckTimer) clearTimeout(saveDeckTimer);
-  const deckSnapshot = activeDeck;
-  saveDeckTimer = setTimeout(async () => {
-    try {
-      const saved = await saveDeck(deckSnapshot);
-      const idx = decks.findIndex(d => d.id === saved.id);
-      if (idx >= 0) decks[idx] = saved;
-      else decks.unshift(saved);
-      decks.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    } catch (e) {
-      console.error('Failed to save deck:', e);
-    }
-  }, 180);
+function setEditorNotice(message, isError = false) {
+  const el = document.getElementById('editor-notice');
+  if (!el) return;
+  if (noticeTimer) {
+    clearTimeout(noticeTimer);
+    noticeTimer = null;
+  }
+  if (!message) {
+    el.classList.add('hidden');
+    el.textContent = '';
+    return;
+  }
+  el.textContent = message;
+  el.classList.remove('hidden');
+  el.classList.toggle('error', Boolean(isError));
+  el.setAttribute('role', isError ? 'alert' : 'status');
+  noticeTimer = setTimeout(() => {
+    el.classList.add('hidden');
+    el.textContent = '';
+    noticeTimer = null;
+  }, 3500);
+}
+
+function updateDirtyUi() {
+  editorSaveBtn.disabled = !editorDirty;
+  editorSaveBtn.title = editorDirty ? 'Save deck' : 'No unsaved changes';
+  document.getElementById('editor-unsaved')?.classList.toggle('hidden', !editorDirty);
+}
+
+function markDirty() {
+  editorDirty = true;
+  updateDirtyUi();
+}
+
+function computeLegendOptions() {
+  if (!cardDB) return [];
+  return getLegendOptions(cardDB, collection);
+}
+
+function syncModeSwitch(visible) {
+  decksModeSwitch.classList.toggle('hidden', !visible);
 }
 
 function showDecksListView() {
   activeDeck = null;
-  legendPickerView.classList.add('hidden');
+  editorDirty = false;
+  lastDecksSubview = 'list';
+  buildView.classList.add('hidden');
   deckEditorView.classList.add('hidden');
   decksListView.classList.remove('hidden');
-  renderDecksList(decks, collection, cardDB, openDeckEditor);
+  syncModeSwitch(true);
+  btnModeSaved.classList.add('active');
+  btnModeBuild.classList.remove('active');
+  if (cardDB) renderDecksList(decks, collection, cardDB, openDeckEditor);
 }
 
-function showLegendPicker(mode = 'new') {
-  legendPickerMode = mode;
+function showBuildView(mode = 'new') {
+  buildMode = mode;
+  lastDecksSubview = 'build';
   decksListView.classList.add('hidden');
   deckEditorView.classList.add('hidden');
-  legendPickerView.classList.remove('hidden');
-  legendPickerState.query = '';
-  legendPickerState.domain = 'All';
-  legendSearchInput.value = '';
-  legendDomainPills.forEach(p => {
-    p.classList.toggle('active', p.dataset.domain === 'All');
-    p.setAttribute('aria-pressed', p.dataset.domain === 'All' ? 'true' : 'false');
+  buildView.classList.remove('hidden');
+  syncModeSwitch(true);
+  btnModeSaved.classList.remove('active');
+  btnModeBuild.classList.add('active');
+  buildBackBtn.classList.toggle('hidden', mode !== 'change');
+  buildTitle.textContent = mode === 'change' ? 'Change Legend' : 'Build from your collection';
+  buildSearchInput.value = buildState.query;
+  buildFilters.forEach(p => {
+    const active = p.dataset.filter === buildState.filter;
+    p.classList.toggle('active', active);
+    p.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
-  renderLegendGrid(collection, cardDB, legendPickerState, activeDeck?.legendId || null, handlePickLegend);
+  if (!cardDB) {
+    legendOptions = [];
+    document.getElementById('build-list').innerHTML = '<p class="empty">Loading card database…</p>';
+    return;
+  }
+  legendOptions = computeLegendOptions();
+  renderBuildOptions(legendOptions, buildState, handlePickBuildOption);
 }
 
-async function handlePickLegend(legend) {
-  if (!legend) return;
-  if (legendPickerMode === 'new' || !activeDeck) {
-    const deck = createEmptyDeck(legend.name);
-    deck.legendId = legend.id;
-    const saved = await saveDeck(deck);
-    decks.unshift(saved);
-    openDeckEditor(saved.id, 'add', 'All');
-  } else {
-    activeDeck.legendId = legend.id;
-    scheduleSaveActiveDeck();
-    legendPickerView.classList.add('hidden');
+function handlePickBuildOption(opt) {
+  if (!opt?.legend || !cardDB) return;
+
+  if (buildMode === 'change' && activeDeck) {
+    const ok = confirm(
+      `Rebuild "${activeDeck.name || 'this deck'}" for ${opt.legend.name} from your collection?\n\n` +
+      'This replaces the current Legend, Main Deck, Runes and Battlefields with a fresh suggestion.'
+    );
+    if (!ok) return;
+    const proposal = opt.deck;
+    activeDeck.legendId = proposal.legendId;
+    activeDeck.chosenChampionId = proposal.chosenChampionId;
+    activeDeck.mainDeck = proposal.mainDeck;
+    activeDeck.runeDeck = proposal.runeDeck;
+    activeDeck.battlefields = proposal.battlefields;
+    markDirty();
+    buildView.classList.add('hidden');
     deckEditorView.classList.remove('hidden');
-    jumpToSlot('main');
+    syncModeSwitch(false);
+    resetBrowserState('All');
+    editorTab = 'cards';
+    renderActiveDeckEditor();
+    setEditorNotice(
+      `Rebuilt for ${opt.legend.name} — ` +
+      (opt.ownership.missingCount
+        ? `${opt.ownership.missingCount} cards missing from your collection.`
+        : 'you own every card.') +
+      ' Not saved yet.'
+    );
+    return;
   }
+
+  // New suggestion: never written to IndexedDB until the user taps Save.
+  activeDeck = structuredClone ? structuredClone(opt.deck) : JSON.parse(JSON.stringify(opt.deck));
+  activeDeck.name = opt.legend.name;
+  activeDeck.updatedAt = Date.now();
+  editorDirty = true;
+  editorTab = 'cards';
+  resetBrowserState('All');
+  buildView.classList.add('hidden');
+  decksListView.classList.add('hidden');
+  deckEditorView.classList.remove('hidden');
+  syncModeSwitch(false);
+  renderActiveDeckEditor();
+  setEditorNotice(
+    opt.ownership.missingCount
+      ? `Suggested build for ${opt.legend.name} — ${opt.ownership.missingCount} cards missing from your collection. Review and Save.`
+      : `Suggested build for ${opt.legend.name} — all cards owned. Review and Save.`
+  );
+  if (!activeDeck.chosenChampionId) openChampionDialog(true);
+}
+
+function resetBrowserState(initialType = 'All') {
+  browserState.type = initialType;
+  browserState.query = '';
+  browserState.ownedOnly = false;
+  browserState.limit = 60;
+  browserSearchInput.value = '';
+  browserOwnedCheckbox.checked = false;
+  browserTypePills.forEach(p => {
+    const active = p.dataset.type === browserState.type;
+    p.classList.toggle('active', active);
+    p.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
 }
 
 function jumpToSlot(slot) {
   if (slot === 'legend') {
-    showLegendPicker('change');
+    if (!cardDB) return;
+    showBuildView('change');
     return;
   }
   const typeMap = { main: 'All', rune: 'Rune', battlefield: 'Battlefield' };
   browserState.type = typeMap[slot] || 'All';
   browserState.limit = 60;
-  browserTypePills.forEach(p => p.classList.toggle('active', p.dataset.type === browserState.type));
+  browserTypePills.forEach(p => {
+    const active = p.dataset.type === browserState.type;
+    p.classList.toggle('active', active);
+    p.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
   setEditorTab('add');
-}
-
-function handleRuneSplit(dA, cA, dB, cB) {
-  if (!activeDeck || !cardDB) return;
-  applyRuneSplit(activeDeck, dA, cA, dB, cB, cardDB, collection);
-  scheduleSaveActiveDeck();
-  renderActiveDeckEditor();
 }
 
 function setEditorTab(tab) {
   editorTab = tab;
   editorTabBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.editorTab === tab));
-  editorCardsPane.classList.toggle('hidden', tab !== 'cards');
-  editorAddPane.classList.toggle('hidden', tab !== 'add');
-  if (activeDeck) {
-    if (tab === 'cards') renderEditorDecklist(activeDeck, collection, cardDB, handleDeckCardChange, jumpToSlot);
-    else renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
-  }
+  if (activeDeck) renderActiveDeckEditor();
 }
 
 function renderActiveDeckEditor() {
   if (!activeDeck || !cardDB) return;
-  const panes = [
-    document.getElementById('editor-cards-pane'),
-    document.getElementById('editor-add-pane'),
-  ];
+  const panes = [editorCardsPane, editorAddPane, editorMissingPane];
   const active = document.activeElement;
-  const activeLabel = active && panes.some((p) => p && p.contains(active))
+  const activeLabel = active && panes.some(p => p && p.contains(active))
     ? active.getAttribute('aria-label')
     : null;
   editorNameInput.value = activeDeck.name || '';
-  renderDeckEditorSummary(activeDeck, collection, cardDB, jumpToSlot);
-  renderEditorDecklist(activeDeck, collection, cardDB, handleDeckCardChange, jumpToSlot);
+  renderDeckEditorSummary(activeDeck, collection, cardDB, {
+    dirty: editorDirty,
+    onChooseChampion: () => openChampionDialog(),
+    onChipClick: jumpToSlot,
+  });
+  renderEditorDecklist(activeDeck, collection, cardDB, {
+    onChangeCard: handleDeckCardChange,
+    onBlockedAdd: handleBlockedAdd,
+    onJumpToSlot: jumpToSlot,
+    onChooseChampion: () => openChampionDialog(),
+  });
   if (editorTab === 'add') {
-    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
+    renderCardBrowser(activeDeck, collection, cardDB, browserState, {
+      onChangeCard: handleDeckCardChange,
+      onBlockedAdd: handleBlockedAdd,
+      onShowMore: handleShowMoreCards,
+      onRuneSplit: handleRuneSplit,
+    });
+  } else if (editorTab === 'missing') {
+    renderEditorMissing(activeDeck, collection, cardDB, handleCopyMissingList);
   }
+  editorCardsPane.classList.toggle('hidden', editorTab !== 'cards');
+  editorAddPane.classList.toggle('hidden', editorTab !== 'add');
+  editorMissingPane.classList.toggle('hidden', editorTab !== 'missing');
+  updateDirtyUi();
   if (activeLabel) {
     let target = null;
     for (const p of panes) {
-      if (!p) continue;
-      target = [...p.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === activeLabel);
+      if (!p || p.classList.contains('hidden')) continue;
+      target = [...p.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === activeLabel);
       if (target) break;
     }
     if (target) target.focus();
   }
 }
 
-function openDeckEditor(deckId, initialTab = 'cards', initialType = 'All') {
+function openDeckEditor(deckId, initialTab = 'cards') {
   const found = decks.find(d => d.id === deckId);
-  if (!found) return;
+  if (!found || !cardDB) return;
   activeDeck = structuredClone ? structuredClone(found) : JSON.parse(JSON.stringify(found));
-  legendPickerView.classList.add('hidden');
+  editorDirty = false;
+  editorTab = initialTab;
+  resetBrowserState('All');
+  buildView.classList.add('hidden');
   decksListView.classList.add('hidden');
   deckEditorView.classList.remove('hidden');
-  browserState.type = initialType;
-  browserState.query = '';
-  browserState.limit = 60;
-  browserSearchInput.value = '';
-  browserTypePills.forEach(p => {
-    p.classList.toggle('active', p.dataset.type === browserState.type);
-    p.setAttribute('aria-pressed', p.dataset.type === browserState.type ? 'true' : 'false');
-  });
-  setEditorTab(initialTab);
+  syncModeSwitch(false);
+  setEditorNotice('');
   renderActiveDeckEditor();
+  if (!activeDeck.chosenChampionId) {
+    openChampionDialog(true);
+  }
 }
 
 function handleShowMoreCards() {
   browserState.limit += 60;
-  if (activeDeck) {
-    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
-  }
+  if (activeDeck) renderActiveDeckEditor();
+}
+
+function handleBlockedAdd(card, reason) {
+  if (!card) return;
+  setEditorNotice(`Can't add ${card.name}: ${reason || 'not allowed in this deck'}`, true);
 }
 
 function handleDeckCardChange(card, slot, delta) {
-  if (!activeDeck || !card) return;
+  if (!activeDeck || !card || !cardDB) return;
   if (slot === 'legend') {
-    activeDeck.legendId = delta > 0 ? card.id : null;
-  } else if (slot === 'rune') {
-    activeDeck.runeDeck = activeDeck.runeDeck || {};
-    const cur = activeDeck.runeDeck[card.id] || 0;
-    const total = Object.values(activeDeck.runeDeck).reduce((s, n) => s + (n || 0), 0);
-    if (delta > 0 && total < RUNE_DECK_SIZE) {
-      activeDeck.runeDeck[card.id] = cur + 1;
-    } else if (delta < 0) {
-      const next = cur - 1;
-      if (next > 0) activeDeck.runeDeck[card.id] = next;
-      else delete activeDeck.runeDeck[card.id];
-    }
-  } else if (slot === 'battlefield') {
-    activeDeck.battlefields = activeDeck.battlefields || [];
-    if (delta > 0 && !activeDeck.battlefields.includes(card.id) && activeDeck.battlefields.length < BATTLEFIELD_COUNT) {
-      activeDeck.battlefields.push(card.id);
-    } else if (delta < 0) {
-      activeDeck.battlefields = activeDeck.battlefields.filter(id => id !== card.id);
-    }
-  } else {
-    activeDeck.mainDeck = activeDeck.mainDeck || {};
-    const cur = activeDeck.mainDeck[card.id] || 0;
-    if (delta > 0) {
-      const targetName = normalizeCardName(card.name);
-      const totalNameCopies = Object.entries(activeDeck.mainDeck).reduce((sum, [id, q]) => {
-        const c = cardDB.cards.find(x => x.id === id);
-        return sum + (c && normalizeCardName(c.name) === targetName ? (q || 0) : 0);
-      }, 0);
-      if (totalNameCopies < MAX_COPIES_PER_NAME) {
-        activeDeck.mainDeck[card.id] = cur + 1;
-      }
-    } else if (delta < 0) {
-      const next = cur - 1;
-      if (next > 0) activeDeck.mainDeck[card.id] = next;
-      else delete activeDeck.mainDeck[card.id];
-    }
+    jumpToSlot('legend');
+    return;
   }
+  if (delta > 0) {
+    const res = addCardToDeck(activeDeck, card, cardDB);
+    if (!res.ok) {
+      setEditorNotice(`Can't add ${card.name}: ${res.reason}`, true);
+      return;
+    }
+    markDirty();
+    renderActiveDeckEditor();
+  } else if (delta < 0) {
+    removeCardFromDeck(activeDeck, card, cardDB);
+    markDirty();
+    renderActiveDeckEditor();
+  }
+}
 
-  scheduleSaveActiveDeck();
+function handleRuneSplit(dA, cA, dB, cB) {
+  if (!activeDeck || !cardDB) return;
+  applyRuneSplit(activeDeck, dA, cA, dB, cB, cardDB, collection);
+  markDirty();
   renderActiveDeckEditor();
 }
 
-newDeckBtn?.addEventListener('click', () => {
-  if (!cardDB) return;
-  showLegendPicker('new');
+async function saveActiveDeck() {
+  if (!activeDeck || !cardDB) return;
+  editorSaveBtn.disabled = true;
+  activeDeck.name = (editorNameInput.value || '').trim() || 'Untitled Deck';
+  editorNameInput.value = activeDeck.name;
+  try {
+    const saved = await saveDeck(activeDeck);
+    activeDeck = structuredClone ? structuredClone(saved) : JSON.parse(JSON.stringify(saved));
+    const idx = decks.findIndex(d => d.id === saved.id);
+    if (idx >= 0) decks[idx] = saved;
+    else decks.unshift(saved);
+    decks.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    editorDirty = false;
+    renderActiveDeckEditor();
+    const val = validateDeck(saved, cardDB);
+    const label = val.legal ? 'Legal ✓' : val.errors.length ? 'Illegal' : 'Incomplete';
+    setEditorNotice(`Saved — ${label}`);
+  } catch (e) {
+    console.error('Failed to save deck:', e);
+    updateDirtyUi();
+    setEditorNotice('Could not save deck. Try again.', true);
+  }
+}
+
+function tryLeaveEditor() {
+  if (!activeDeck) {
+    showDecksListView();
+    return true;
+  }
+  if (editorDirty && !confirm('You have unsaved changes to this deck. Leave without saving?')) {
+    return false;
+  }
+  activeDeck = null;
+  editorDirty = false;
+  setEditorNotice('');
+  showDecksListView();
+  return true;
+}
+
+async function deleteActiveDeck() {
+  if (!activeDeck) return;
+  const id = activeDeck.id;
+  const exists = decks.some(d => d.id === id);
+  const question = exists
+    ? `Delete "${activeDeck.name || 'this deck'}"? This cannot be undone.`
+    : 'Discard this unsaved deck?';
+  if (!confirm(question)) return;
+  if (exists) {
+    try {
+      await deleteDeck(id);
+    } catch (e) {
+      console.error('Could not delete deck:', e);
+      setEditorNotice('Could not delete deck. Try again.', true);
+      return;
+    }
+    decks = decks.filter(d => d.id !== id);
+  }
+  activeDeck = null;
+  editorDirty = false;
+  setEditorNotice('');
+  showDecksListView();
+}
+
+async function copyToClipboard(text, successMessage, button = null) {
+  try {
+    await navigator.clipboard.writeText(text);
+    setEditorNotice(successMessage);
+    if (button) {
+      const prev = button.textContent;
+      button.textContent = 'Copied!';
+      setTimeout(() => { button.textContent = prev; }, 1500);
+    }
+  } catch (_) {
+    prompt('Copy:', text);
+  }
+}
+
+function handleCopyDeck() {
+  if (!activeDeck || !cardDB) return;
+  copyToClipboard(exportDeckText(activeDeck, cardDB), 'Deck list copied', editorCopyBtn);
+}
+
+function handleCopyMissingList() {
+  if (!activeDeck || !cardDB) return;
+  copyToClipboard(exportMissingText(activeDeck, collection, cardDB), 'Missing list copied');
+}
+
+function openChampionDialog(required = false) {
+  if (!activeDeck || !cardDB) return;
+  championDialogError.classList.add('hidden');
+  championDialogError.textContent = '';
+  championDialog.dataset.required = required ? 'true' : 'false';
+  renderChampionDialog(activeDeck, collection, cardDB, handlePickChampion);
+  if (!championDialog.open) championDialog.showModal();
+}
+
+function handlePickChampion(card) {
+  if (!activeDeck || !card || !cardDB) return;
+  const res = setChosenChampion(activeDeck, card, cardDB);
+  if (!res.ok) {
+    championDialogError.textContent = res.reason || 'Could not choose that Champion';
+    championDialogError.classList.remove('hidden');
+    return;
+  }
+  championDialog.close();
+  markDirty();
+  renderActiveDeckEditor();
+  setEditorNotice(`Chosen Champion set: ${card.name}`);
+}
+
+btnModeSaved?.addEventListener('click', () => {
+  if (activeDeck && editorDirty) {
+    if (!confirm('You have unsaved changes to this deck. Leave without saving?')) return;
+  }
+  showDecksListView();
 });
 
-legendBackBtn?.addEventListener('click', () => {
-  if (legendPickerMode === 'change' && activeDeck) {
-    legendPickerView.classList.add('hidden');
+btnModeBuild?.addEventListener('click', () => {
+  if (!cardDB) return;
+  if (activeDeck && editorDirty && !confirm('You have unsaved changes to this deck. Leave without saving?')) return;
+  activeDeck = null;
+  editorDirty = false;
+  buildState = { query: '', filter: 'all' };
+  showBuildView('new');
+});
+
+newDeckBtn?.addEventListener('click', () => {
+  if (!cardDB) return;
+  buildState = { query: '', filter: 'all' };
+  showBuildView('new');
+});
+
+buildBackBtn?.addEventListener('click', () => {
+  if (activeDeck) {
+    buildView.classList.add('hidden');
     deckEditorView.classList.remove('hidden');
+    syncModeSwitch(false);
     renderActiveDeckEditor();
   } else {
     showDecksListView();
   }
 });
 
-legendSearchInput?.addEventListener('input', () => {
-  legendPickerState.query = legendSearchInput.value;
-  renderLegendGrid(collection, cardDB, legendPickerState, activeDeck?.legendId || null, handlePickLegend);
+buildSearchInput?.addEventListener('input', () => {
+  buildState.query = buildSearchInput.value;
+  if (cardDB) renderBuildOptions(legendOptions, buildState, handlePickBuildOption);
 });
 
-legendDomainPills.forEach(pill => {
+buildFilters.forEach(pill => {
   pill.addEventListener('click', () => {
-    legendPickerState.domain = pill.dataset.domain;
-    legendDomainPills.forEach(p => {
-      p.classList.toggle('active', p === pill);
-      p.setAttribute('aria-pressed', p === pill ? 'true' : 'false');
+    buildState.filter = pill.dataset.filter || 'all';
+    buildFilters.forEach(p => {
+      const active = p === pill;
+      p.classList.toggle('active', active);
+      p.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
-    renderLegendGrid(collection, cardDB, legendPickerState, activeDeck?.legendId || null, handlePickLegend);
+    if (cardDB) renderBuildOptions(legendOptions, buildState, handlePickBuildOption);
   });
 });
 
-editorBackBtn?.addEventListener('click', async () => {
-  if (saveDeckTimer && activeDeck) {
-    clearTimeout(saveDeckTimer);
-    saveDeckTimer = null;
-    const saved = await saveDeck(activeDeck);
-    const idx = decks.findIndex(d => d.id === saved.id);
-    if (idx >= 0) decks[idx] = saved;
-    else decks.unshift(saved);
-  }
-  showDecksListView();
+buildScanMoreBtn?.addEventListener('click', () => {
+  pendingBuildReturn = true;
+  showTab('scan');
 });
+
+editorBackBtn?.addEventListener('click', () => tryLeaveEditor());
+
+editorSaveBtn?.addEventListener('click', () => saveActiveDeck());
+
+editorCopyBtn?.addEventListener('click', () => handleCopyDeck());
+
+editorDeleteBtn?.addEventListener('click', () => deleteActiveDeck());
 
 editorNameInput?.addEventListener('input', () => {
   if (!activeDeck) return;
-  activeDeck.name = editorNameInput.value.trim() || 'Untitled Deck';
-  scheduleSaveActiveDeck();
-});
-
-editorCopyBtn?.addEventListener('click', async () => {
-  if (!activeDeck || !cardDB) return;
-  const text = exportDeckText(activeDeck, cardDB);
-  try {
-    await navigator.clipboard.writeText(text);
-    editorCopyBtn.textContent = 'Copied!';
-    setTimeout(() => { editorCopyBtn.textContent = 'Copy'; }, 1500);
-  } catch (_) {
-    prompt('Copy deck list:', text);
-  }
-});
-
-editorDeleteBtn?.addEventListener('click', async () => {
-  if (!activeDeck) return;
-  if (!confirm(`Delete "${activeDeck.name || 'this deck'}"?`)) return;
-  if (saveDeckTimer) {
-    clearTimeout(saveDeckTimer);
-    saveDeckTimer = null;
-  }
-  const id = activeDeck.id;
-  await deleteDeck(id);
-  decks = decks.filter(d => d.id !== id);
-  showDecksListView();
+  activeDeck.name = editorNameInput.value;
+  markDirty();
 });
 
 editorTabBtns.forEach(btn => {
@@ -1100,17 +1331,13 @@ editorTabBtns.forEach(btn => {
 browserSearchInput?.addEventListener('input', () => {
   browserState.query = browserSearchInput.value;
   browserState.limit = 60;
-  if (activeDeck) {
-    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
-  }
+  if (activeDeck && editorTab === 'add') renderActiveDeckEditor();
 });
 
 browserOwnedCheckbox?.addEventListener('change', () => {
   browserState.ownedOnly = browserOwnedCheckbox.checked;
   browserState.limit = 60;
-  if (activeDeck) {
-    renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
-  }
+  if (activeDeck && editorTab === 'add') renderActiveDeckEditor();
 });
 
 browserTypePills.forEach(pill => {
@@ -1118,16 +1345,66 @@ browserTypePills.forEach(pill => {
     browserState.type = pill.dataset.type;
     browserState.limit = 60;
     browserTypePills.forEach(p => {
-      p.classList.toggle('active', p === pill);
-      p.setAttribute('aria-pressed', p === pill ? 'true' : 'false');
+      const active = p === pill;
+      p.classList.toggle('active', active);
+      p.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
-    if (activeDeck) {
-      renderCardBrowser(activeDeck, collection, cardDB, browserState, handleDeckCardChange, handleShowMoreCards, handleRuneSplit);
-    }
+    if (activeDeck && editorTab === 'add') renderActiveDeckEditor();
   });
 });
 
+championCancelBtn?.addEventListener('click', () => championDialog.close());
+
+championDialog?.addEventListener('close', () => {
+  if (activeDeck && !activeDeck.chosenChampionId && !deckEditorView.classList.contains('hidden')) {
+    setEditorNotice('No Chosen Champion yet — this deck stays Incomplete until you choose one.', true);
+  }
+});
+
+window.addEventListener('beforeunload', (e) => {
+  if (activeDeck && editorDirty) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
 // --- Init & Lifecycle ---
+
+async function migrateStoredDecks() {
+  if (!cardDB) return;
+  const nextDecks = [];
+  let changed = false;
+  for (const deck of decks) {
+    const next = migrateDeck(deck, cardDB);
+    const before = JSON.stringify({
+      mainDeck: deck.mainDeck || {},
+      runeDeck: deck.runeDeck || {},
+      chosenChampionId: deck.chosenChampionId || null,
+      championField: 'chosenChampionId' in deck,
+    });
+    const after = JSON.stringify({
+      mainDeck: next.mainDeck || {},
+      runeDeck: next.runeDeck || {},
+      chosenChampionId: next.chosenChampionId || null,
+      championField: true,
+    });
+    if (before !== after) {
+      try {
+        const saved = await saveDeck(next);
+        nextDecks.push(saved);
+        changed = true;
+      } catch (e) {
+        console.warn('Could not persist migrated deck:', e);
+        nextDecks.push(next);
+      }
+    } else {
+      nextDecks.push(deck);
+    }
+  }
+  if (changed) {
+    decks = nextDecks.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+}
 
 async function init() {
   setStatus('Loading card database…');
@@ -1138,6 +1415,8 @@ async function init() {
     getCollection(),
     getDecks(),
   ]);
+  await migrateStoredDecks();
+  setRefs(cardDB, collection);
   setStatus(`Ready (${cardDB.cards.length} cards, ${collection.length} owned)`);
   const ok = await startCamera();
   if (ok && currentTab === 'scan') {

@@ -87,6 +87,12 @@
 
       <!-- Decks panel -->
       <section class="panel" id="panel-decks">
+        <!-- Mode switcher: My Decks | Build from collection (hidden in editor) -->
+        <div class="segmented" id="decks-mode-switch">
+          <button class="seg-btn active" id="btn-mode-saved" type="button">My Decks</button>
+          <button class="seg-btn" id="btn-mode-build" type="button">Build from collection</button>
+        </div>
+
         <!-- Saved decks list view -->
         <div id="decks-list-view" class="decks-view">
           <div class="toolbar">
@@ -97,27 +103,27 @@
             </div>
           </div>
           <div class="deck-list" id="deck-list">
-            <p class="empty">No decks yet. Tap <strong>+ New deck</strong> to pick a Legend.</p>
+            <p class="empty">No decks yet. Tap <strong>+ New deck</strong> to build one from your collection.</p>
           </div>
         </div>
 
-        <!-- Step 1: Visual Legend picker view -->
-        <div id="legend-picker-view" class="decks-view hidden">
+        <!-- Build from collection: Legends ranked by missing cards -->
+        <div id="build-view" class="decks-view hidden">
           <div class="editor-header">
-            <button class="btn outline btn-sm" id="btn-legend-back" type="button">← Back</button>
-            <h3 class="picker-title">Choose a Legend</h3>
+            <button class="btn outline btn-sm hidden" id="btn-build-back" type="button">← Back</button>
+            <h3 class="picker-title" id="build-title">Build from your collection</h3>
           </div>
-          <input type="search" id="legend-search" class="browser-search" placeholder="Search Legends…" autocomplete="off" />
-          <div class="filter-pills" id="legend-domain-pills">
-            <button class="pill active" type="button" data-domain="All">All</button>
-            <button class="pill" type="button" data-domain="Fury" aria-label="Fury domain" title="Fury"><span class="domain-dot fury" aria-hidden="true"></span></button>
-            <button class="pill" type="button" data-domain="Calm" aria-label="Calm domain" title="Calm"><span class="domain-dot calm" aria-hidden="true"></span></button>
-            <button class="pill" type="button" data-domain="Mind" aria-label="Mind domain" title="Mind"><span class="domain-dot mind" aria-hidden="true"></span></button>
-            <button class="pill" type="button" data-domain="Body" aria-label="Body domain" title="Body"><span class="domain-dot body" aria-hidden="true"></span></button>
-            <button class="pill" type="button" data-domain="Chaos" aria-label="Chaos domain" title="Chaos"><span class="domain-dot chaos" aria-hidden="true"></span></button>
-            <button class="pill" type="button" data-domain="Order" aria-label="Order domain" title="Order"><span class="domain-dot order" aria-hidden="true"></span></button>
+          <p class="view-sub" id="build-sub">Pick a Legend — we'll suggest a legal 40-card deck from the cards you own.</p>
+          <div class="browser-controls">
+            <input type="search" id="build-search" class="browser-search" placeholder="Search Legends or domains…" autocomplete="off" />
+            <button class="btn outline btn-sm" id="btn-scan-more" type="button">Scan more</button>
           </div>
-          <div class="legend-grid" id="legend-grid"></div>
+          <div class="filter-pills" id="build-filters">
+            <button class="pill active" type="button" data-filter="all">All</button>
+            <button class="pill" type="button" data-filter="owned">Owned Legends</button>
+            <button class="pill" type="button" data-filter="legal">Legal now</button>
+          </div>
+          <div class="deck-list" id="build-list"></div>
         </div>
 
         <!-- Deck editor view -->
@@ -125,20 +131,37 @@
           <div class="editor-header">
             <button class="btn outline btn-sm" id="btn-editor-back" type="button">← Back</button>
             <input type="text" id="editor-deck-name" class="editor-name-input" placeholder="Deck name" maxlength="60" />
-            <button class="btn outline btn-sm" id="btn-editor-copy" type="button" title="Copy deck list">Copy</button>
-            <button class="btn outline btn-sm danger-btn" id="btn-editor-delete" type="button" title="Delete deck">Delete</button>
+            <button class="btn primary btn-sm" id="btn-editor-save" type="button" title="Save deck">Save</button>
+          </div>
+
+          <div class="editor-meta-row">
+            <div class="editor-meta-info">
+              <span class="deck-badge partial" id="editor-status-badge">Incomplete</span>
+              <span class="editor-missing-summary" id="editor-missing-summary"></span>
+              <span class="editor-unsaved hidden" id="editor-unsaved">● Unsaved changes</span>
+            </div>
+            <div class="editor-meta-actions">
+              <button class="btn outline btn-sm" id="btn-editor-copy" type="button" title="Copy deck list">Copy</button>
+              <button class="btn outline btn-sm danger-btn" id="btn-editor-delete" type="button" title="Delete deck">Delete</button>
+            </div>
           </div>
 
           <div class="slot-chips" id="editor-summary"></div>
+          <div class="editor-banner hidden" id="editor-banner"></div>
           <div class="editor-errors hidden" id="editor-errors"></div>
+          <div class="editor-notice hidden" id="editor-notice" role="status"></div>
 
           <div class="segmented">
-            <button class="seg-btn active" id="tab-editor-add" type="button" data-editor-tab="add">Add cards</button>
-            <button class="seg-btn" id="tab-editor-cards" type="button" data-editor-tab="cards">Decklist</button>
+            <button class="seg-btn active" id="tab-editor-cards" type="button" data-editor-tab="cards">Decklist</button>
+            <button class="seg-btn" id="tab-editor-add" type="button" data-editor-tab="add">Add cards</button>
+            <button class="seg-btn" id="tab-editor-missing" type="button" data-editor-tab="missing">Missing <span id="missing-tab-count"></span></button>
           </div>
 
+          <!-- Decklist tab -->
+          <div id="editor-cards-pane" class="editor-pane"></div>
+
           <!-- Add cards browser tab -->
-          <div id="editor-add-pane" class="editor-pane">
+          <div id="editor-add-pane" class="editor-pane hidden">
             <div class="browser-controls">
               <input type="search" id="browser-search" class="browser-search" placeholder="Search cards…" autocomplete="off" />
               <label class="toggle-chip">
@@ -158,8 +181,8 @@
             <div class="card-list" id="browser-list"></div>
           </div>
 
-          <!-- Current decklist tab -->
-          <div id="editor-cards-pane" class="editor-pane hidden"></div>
+          <!-- Missing cards tab -->
+          <div id="editor-missing-pane" class="editor-pane hidden"></div>
         </div>
       </section>
     </main>
@@ -176,6 +199,18 @@
         <button class="btn primary" id="btn-manual-add">Add</button>
       </div>
       <p id="manual-error" class="error hidden" role="alert"></p>
+    </div>
+  </dialog>
+
+  <dialog id="champion-dialog" class="modal">
+    <div class="modal-inner champion-modal">
+      <h3>Choose your Chosen Champion</h3>
+      <p class="hint" id="champion-dialog-sub">A Champion unit matching your Legend's champion.</p>
+      <p id="champion-dialog-error" class="error hidden" role="alert"></p>
+      <div class="champion-list" id="champion-list"></div>
+      <div class="modal-actions">
+        <button class="btn outline" id="btn-champion-cancel" type="button">Cancel</button>
+      </div>
     </div>
   </dialog>
 

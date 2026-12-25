@@ -31,6 +31,7 @@ async function main() {
     image: c.imageUrl,
     sourceUrl: c.sourceUrl,
     tags: c.tags || [],
+    unique: /\[Unique\]/i.test(`${c.abilityEffective || ''}\n${c.abilityOriginal || ''}`),
   }));
 
   fs.writeFileSync(OUT_FILE, JSON.stringify(normalized, null, 2));

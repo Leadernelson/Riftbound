@@ -1,0 +1,31 @@
+{
+  "updated": "2026-11-23",
+  "source": "https://riftbound.org/learn/decks/legal-deck",
+  "format": "1v1 Constructed (Standard)",
+  "cards": [
+    "Baited Hook",
+    "Brynhir Thundersong",
+    "Called Shot",
+    "Draven, Vanquisher",
+    "Dazzling Aurora",
+    "Ekko, Recurrent",
+    "Fight or Flight",
+    "Nocturne, Horrifying",
+    "Rhasa the Sunderer",
+    "Riven, Broken Blade",
+    "Scrapheap",
+    "Stacked Deck",
+    "Stealthy Pursuer",
+    "Stellacorn Herder",
+    "Zhonya's Hourglass"
+  ],
+  "battlefields": [
+    "Aspirant's Climb",
+    "Emperor's Dais",
+    "Obelisk of Power",
+    "Reaver's Row",
+    "Star Spring",
+    "The Arena's Greatest",
+    "The Dreaming Tree"
+  ]
+}

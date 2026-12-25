@@ -1,25 +1,76 @@
 let cached = null;
 
+function normalizeName(name) {
+  return (name || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
 export async function loadCardDB() {
   if (cached) return cached;
   const base = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL) || '/';
-  const res = await fetch(`${base}data/cards.json`);
-  if (!res.ok) throw new Error(`Failed to load card DB: ${res.status} ${res.statusText}`);
-  const cards = await res.json();
-  cached = buildIndex(cards);
+  const [cardsRes, bannedRes] = await Promise.all([
+    fetch(`${base}data/cards.json`),
+    fetch(`${base}data/banned.json`).catch(() => null),
+  ]);
+  if (!cardsRes.ok) throw new Error(`Failed to load card DB: ${cardsRes.status} ${cardsRes.statusText}`);
+  const cards = await cardsRes.json();
+  let banned = null;
+  if (bannedRes && bannedRes.ok) {
+    try { banned = await bannedRes.json(); } catch (_) { banned = null; }
+  }
+  cached = buildIndex(cards, banned);
   return cached;
 }
 
-function buildIndex(cards) {
+function buildIndex(cards, banned = null) {
+  const byId = new Map();   // id -> card
   const byCode = new Map(); // "set-number" -> card
   const bySet = new Map();  // "set" -> card[]
   for (const c of cards) {
+    byId.set(c.id, c);
     const key = `${c.set}-${c.number}`.toLowerCase();
     byCode.set(key, c);
     if (!bySet.has(c.set)) bySet.set(c.set, []);
     bySet.get(c.set).push(c);
   }
-  return { cards, byCode, bySet };
+
+  // Rules metadata derived once for the whole card database.
+  const signatureTags = new Set();
+  const uniqueByName = new Set();
+  const championTagNames = new Map(); // tag -> Set(card name)
+  for (const c of cards) {
+    const tags = Array.isArray(c.tags) ? c.tags : [];
+    const types = Array.isArray(c.types) ? c.types : [];
+    if (types.includes('Signature')) tags.forEach(t => signatureTags.add(t));
+    if (c.unique) uniqueByName.add(normalizeName(c.name));
+    if (c.type === 'Unit' && types.includes('Champion')) {
+      for (const t of tags) {
+        if (!championTagNames.has(t)) championTagNames.set(t, new Set());
+        championTagNames.get(t).add(normalizeName(c.name));
+      }
+    }
+  }
+  const championTagCounts = new Map();
+  for (const [tag, names] of championTagNames) championTagCounts.set(tag, names.size);
+
+  const bannedNames = new Set();
+  if (banned) {
+    for (const n of [...(banned.cards || []), ...(banned.battlefields || [])]) {
+      const key = normalizeName(n);
+      if (key) bannedNames.add(key);
+    }
+  }
+
+  return {
+    cards,
+    byId,
+    byCode,
+    bySet,
+    signatureTags,
+    uniqueByName,
+    championTagCounts,
+    bannedNames,
+    bannedUpdated: banned?.updated || null,
+  };
 }
 
 function normalizeSetCode(raw, knownSets) {

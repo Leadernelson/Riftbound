@@ -17,8 +17,10 @@ A lightweight, offline-first Progressive Web App (PWA) for scanning physical **R
 - **Camera resilience** — Requests continuous autofocus, supports tap-to-focus, and automatically restarts the camera stream after locking your phone screen.
 - **Manual entry fallback** — Add cards by set code and number (e.g. `OGN 30` or `OGN-030/298`).
 - **Local collection management** — Stored privately in your browser's IndexedDB with copy counts (`x1`, `x2`, …) and one-tap removal of a copy.
-- **Deck builder & legality** — Build a main deck (40), 12 runes, and 3 battlefields around a Legend. The editor enforces max 3 copies per card name, domain restrictions, and slot counts, and flags incomplete or illegal decks.
-- **Deck matching** — Shows each deck's completeness and highlights which cards and copies are missing from your collection.
+- **Collection-first deck builder** — The **Decks** tab works from your scanned collection. **Build from collection** ranks all Legends by how few cards are missing for a complete suggested deck (search + All / Owned Legends / Legal now filters). Tap a Legend to get an auto-proposed legal deck: owned copies first, 40 main cards including a Chosen Champion, 12 runes in the Legend's domains (6/6 for two-domain Legends), and 3 different-named battlefields.
+- **Constructed legality** — Enforces 1v1 Constructed rules live: 1 Legend, exactly 40 main cards (Chosen Champion included and counting toward the 3-copy name limit), max 3 copies per card name, domain identity, max 3 Signature cards matching the Legend's champion, Unique max 1, the banned list in `public/data/banned.json`, exactly 12 runes in the Legend's domains, and 3 battlefields with different names. Illegal edits are blocked with a reason, and rule violations are listed in the editor.
+- **Explicit Save & live missing list** — New decks stay in memory until you tap **Save**; saved decks store content only, while legality and ownership are computed live against your collection. Saves are disabled when clean, unsaved edits show an indicator and prompt before leaving, and drafts can be saved badged **Incomplete** or **Illegal** (only legal decks show **Legal ✓**). Each row shows `Owned x/y · Missing n`, and the **Missing** tab aggregates every section with totals and a copyable shopping list.
+- **Legacy deck migration** — Existing IndexedDB decks load into the new shape automatically, merging alternate printings by name and inferring the Chosen Champion; decks without one prompt you to choose a Champion when opened.
 - **Offline-ready PWA** — Small app assets (≈44 kB JS / ≈16 kB CSS, ≈19 kB gzipped combined) with Workbox precaching for instant reloads and offline use.
 
 ---
@@ -98,6 +100,7 @@ npm run benchmark-match
 ├── public/
 │   ├── data/
 │   │   ├── cards.json            # 1,407 official Riftbound cards
+│   │   ├── banned.json           # 1v1 Constructed banned cards & battlefields
 │   │   └── card-hashes.json      # Precomputed visual fingerprints (≈356 KB)
 │   └── manifest.json             # PWA manifest
 ├── scripts/
@@ -108,9 +111,10 @@ npm run benchmark-match
     ├── main.js                   # Camera lifecycle, auto-scan loop, sticky propositions
     ├── matcher.js                # Client-side visual descriptor & nearest-neighbor matcher
     ├── cards.js                  # Card DB loader & manual code parser
-    ├── db.js                     # IndexedDB collection CRUD
-    ├── decks.js                  # Deck definitions, legality & completeness ranking
-    ├── ui.js                     # Collection, deck, and scan-result rendering
+    ├── db.js                     # IndexedDB collection & deck CRUD
+    ├── decks.js                  # Constructed legality, ownership, deck mutations & migration
+    ├── autobuild.js              # Collection-driven owned-first deck suggestions & Legend ranking
+    ├── ui.js                     # Collection, deck builder, editor and scan-result rendering
     └── style.css                 # Mobile-first dark theme
 ```
 
@@ -119,7 +123,6 @@ npm run benchmark-match
 ## Roadmap
 
 ### Near Term
-- [ ] **Real meta deck lists** — Replace the embedded sample decks in `src/decks.js` with live/curated meta decks from `riftdecks.com`.
 - [ ] **Collection search & filters** — Filter the My Collection tab by name, set, domain, type, and rarity; add a `+` button alongside `−` for quick quantity edits.
 - [ ] **Import / export collection** — Backup and restore your collection as JSON or CSV so data isn't tied to a single browser.
 
