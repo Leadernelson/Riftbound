@@ -11,7 +11,7 @@ export function bytesToUint32Array(bytes) {
   const out = new Uint32Array(bytes.length >> 2);
   for (let i = 0; i < out.length; i++) {
     const o = i << 2;
-    out[i] = (bytes[o]) | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24);
+    out[i] = bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24);
   }
   return out;
 }
@@ -55,7 +55,7 @@ function contrastStretch(bytes) {
   const range = max - min;
   if (range < 1) return new Float32Array(bytes);
   const out = new Float32Array(bytes.length);
-  for (let i = 0; i < bytes.length; i++) out[i] = (bytes[i] - min) / range * 255;
+  for (let i = 0; i < bytes.length; i++) out[i] = ((bytes[i] - min) / range) * 255;
   return out;
 }
 
@@ -63,7 +63,9 @@ function contrastStretch(bytes) {
 // neutralizing warm indoor / cool daylight color casts before descriptors.
 function grayWorldNormalize(rgba, width, height) {
   const len = width * height * 4;
-  let rSum = 0, gSum = 0, bSum = 0;
+  let rSum = 0,
+    gSum = 0,
+    bSum = 0;
   for (let i = 0; i < len; i += 4) {
     rSum += rgba[i];
     gSum += rgba[i + 1];
@@ -106,7 +108,8 @@ function popcount32(x) {
 
 export async function loadCardHashes() {
   if (cachedHashes) return cachedHashes;
-  const base = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL) || '/';
+  const base =
+    (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL) || '/';
   const res = await fetch(`${base}data/card-hashes.json`);
   if (!res.ok) throw new Error(`Failed to load card hashes: ${res.status} ${res.statusText}`);
   const raw = await res.json();
@@ -115,13 +118,13 @@ export async function loadCardHashes() {
     domain: c.domain || 'Colorless',
     h: bytesToUint32Array(decodeBase64(c.h)),
     c: normalizeColor(decodeBase64(c.c)),
-    g: normalizeGray(decodeBase64(c.g)),
+    g: normalizeGray(decodeBase64(c.g))
   }));
   cachedHashes = {
     version: raw.version,
     inset: raw.inset ?? 0.04,
     entries,
-    domainSignatures: raw.domainSignatures || {},
+    domainSignatures: raw.domainSignatures || {}
   };
   return cachedHashes;
 }
@@ -132,12 +135,13 @@ export function computeFrameDescriptor(rgba, width, height) {
   rgba = grayWorldNormalize(rgba, width, height);
 
   // 1. 17x16 grayscale for 256-bit dHash
-  const dW = 17, dH = 16;
+  const dW = 17,
+    dH = 16;
   const dGray = new Float32Array(dW * dH);
   for (let y = 0; y < dH; y++) {
-    const sy = Math.min(height - 1, Math.floor((y + 0.5) * height / dH));
+    const sy = Math.min(height - 1, Math.floor(((y + 0.5) * height) / dH));
     for (let x = 0; x < dW; x++) {
-      const sx = Math.min(width - 1, Math.floor((x + 0.5) * width / dW));
+      const sx = Math.min(width - 1, Math.floor(((x + 0.5) * width) / dW));
       const idx = (sy * width + sx) * 4;
       dGray[y * dW + x] = 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
     }
@@ -155,15 +159,19 @@ export function computeFrameDescriptor(rgba, width, height) {
   }
 
   // 2. 4x4 RGB average color grid
-  const cW = 4, cH = 4;
+  const cW = 4,
+    cH = 4;
   const colorBytes = new Uint8Array(cW * cH * 3);
   for (let cy = 0; cy < cH; cy++) {
-    const y0 = Math.floor(cy * height / cH);
-    const y1 = Math.floor((cy + 1) * height / cH);
+    const y0 = Math.floor((cy * height) / cH);
+    const y1 = Math.floor(((cy + 1) * height) / cH);
     for (let cx = 0; cx < cW; cx++) {
-      const x0 = Math.floor(cx * width / cW);
-      const x1 = Math.floor((cx + 1) * width / cW);
-      let rSum = 0, gSum = 0, bSum = 0, n = 0;
+      const x0 = Math.floor((cx * width) / cW);
+      const x1 = Math.floor(((cx + 1) * width) / cW);
+      let rSum = 0,
+        gSum = 0,
+        bSum = 0,
+        n = 0;
       for (let y = y0; y < y1; y++) {
         for (let x = x0; x < x1; x++) {
           const idx = (y * width + x) * 4;
@@ -182,15 +190,17 @@ export function computeFrameDescriptor(rgba, width, height) {
   }
 
   // 3. 8x8 grayscale vector for NCC re-ranking
-  const gW = 8, gH = 8;
+  const gW = 8,
+    gH = 8;
   const grayBytes = new Uint8Array(gW * gH);
   for (let gy = 0; gy < gH; gy++) {
-    const y0 = Math.floor(gy * height / gH);
-    const y1 = Math.floor((gy + 1) * height / gH);
+    const y0 = Math.floor((gy * height) / gH);
+    const y1 = Math.floor(((gy + 1) * height) / gH);
     for (let gx = 0; gx < gW; gx++) {
-      const x0 = Math.floor(gx * width / gW);
-      const x1 = Math.floor((gx + 1) * width / gW);
-      let sum = 0, n = 0;
+      const x0 = Math.floor((gx * width) / gW);
+      const x1 = Math.floor(((gx + 1) * width) / gW);
+      let sum = 0,
+        n = 0;
       for (let y = y0; y < y1; y++) {
         for (let x = x0; x < x1; x++) {
           const idx = (y * width + x) * 4;
@@ -205,7 +215,7 @@ export function computeFrameDescriptor(rgba, width, height) {
   return {
     h: bytesToUint32Array(hashBytes),
     c: normalizeColor(colorBytes),
-    g: normalizeGray(contrastStretch(clampGlare(grayBytes))),
+    g: normalizeGray(contrastStretch(clampGlare(grayBytes)))
   };
 }
 
@@ -278,9 +288,9 @@ export function matchCardFrame(hashDB, descriptor, cardDB, domain, strictDomain 
       colDiff += Math.abs(qC[k] - ec[k]);
     }
     // Typical same-card diff is < 0.22 per channel; clamp into 0..1 similarity
-    const colorSim = Math.max(0, 1 - (colDiff / 48) / 0.8);
+    const colorSim = Math.max(0, 1 - colDiff / 48 / 0.8);
 
-    let score = 0.50 * hashSim + 0.50 * colorSim;
+    let score = 0.5 * hashSim + 0.5 * colorSim;
     if (!strictDomain && domain && domain !== 'Colorless') {
       score *= e.domain === domain ? domainBoost : domainPenalty;
     }
@@ -300,7 +310,7 @@ export function matchCardFrame(hashDB, descriptor, cardDB, domain, strictDomain 
     for (let k = 0; k < 64; k++) ncc += qG[k] * eg[k];
     const nccSim = Math.max(0, (ncc + 1) * 0.5); // map [-1,1] -> [0,1]
 
-    const confidence = 0.40 * item.hashSim + 0.35 * item.colorSim + 0.25 * nccSim;
+    const confidence = 0.4 * item.hashSim + 0.35 * item.colorSim + 0.25 * nccSim;
     const card = byId.get(e.id);
     if (card) {
       refined.push({ card, confidence, hashSim: item.hashSim, colorSim: item.colorSim, nccSim });
@@ -313,6 +323,6 @@ export function matchCardFrame(hashDB, descriptor, cardDB, domain, strictDomain 
   return {
     best: refined[0],
     second: refined[1] || null,
-    topCandidates: refined.slice(0, 5),
+    topCandidates: refined.slice(0, 5)
   };
 }

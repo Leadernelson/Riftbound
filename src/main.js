@@ -1,8 +1,19 @@
-import { openCollectionDB, addCardToCollection, getCollection, getDecks, saveDeck, deleteDeck } from './db.js';
-import { loadCardDB, findCardByOcr, parseOcr } from './cards.js';
-import { loadCardHashes, computeFrameDescriptor, matchCardFrame, classifyDomain } from './matcher.js';
 import {
-  createEmptyDeck,
+  openCollectionDB,
+  addCardToCollection,
+  getCollection,
+  getDecks,
+  saveDeck,
+  deleteDeck
+} from './db.js';
+import { loadCardDB, findCardByOcr, parseOcr } from './cards.js';
+import {
+  loadCardHashes,
+  computeFrameDescriptor,
+  matchCardFrame,
+  classifyDomain
+} from './matcher.js';
+import {
   exportDeckText,
   exportMissingText,
   applyRuneSplit,
@@ -10,9 +21,9 @@ import {
   removeCardFromDeck,
   setChosenChampion,
   validateDeck,
-  migrateDeck,
+  migrateDeck
 } from './decks.js';
-import { buildSuggestedDeck, getLegendOptions } from './autobuild.js';
+import { getLegendOptions } from './autobuild.js';
 import {
   renderCollection,
   renderDecksList,
@@ -25,7 +36,7 @@ import {
   showScanResult,
   setStatus,
   setRefs,
-  escapeHtml,
+  escapeHtml
 } from './ui.js';
 
 let cardDB = null;
@@ -45,7 +56,7 @@ const browserState = {
   type: 'All',
   query: '',
   ownedOnly: false,
-  limit: 60,
+  limit: 60
 };
 let scannerActive = false;
 let videoStream = null;
@@ -61,7 +72,11 @@ let currentTab = 'scan';
 const DOMAINS = ['All', 'Calm', 'Fury', 'Body', 'Chaos', 'Mind', 'Order', 'Colorless'];
 const DOMAIN_STORAGE_KEY = 'riftbound-domain';
 const storedDomain = (() => {
-  try { return localStorage.getItem(DOMAIN_STORAGE_KEY); } catch (_) { return null; }
+  try {
+    return localStorage.getItem(DOMAIN_STORAGE_KEY);
+  } catch (_) {
+    return null;
+  }
 })();
 let userDomain = DOMAINS.includes(storedDomain) && storedDomain !== 'All' ? storedDomain : 'All';
 
@@ -83,7 +98,6 @@ let currentBestMargin = 1;
 // clearly wins and persists; after a tap/dismiss it stays hidden until a
 // different card (outside the current list) is stable.
 let displayItems = [];
-let displayPrimaryId = null;
 let pendingPrimaryId = null;
 let pendingTicks = 0;
 let blockedCardIds = new Set();
@@ -95,10 +109,10 @@ let requireDwellAfterBlock = false;
 const SCAN_INTERVAL_MS = 500;
 
 // Propositions appear as soon as the best match clears this floor
-const PROPOSITION_CONFIDENCE = 0.50;
-const STABLE_TICKS = 3;            // ~1.5s at the 500ms scan rate
-const CHALLENGE_MARGIN = 0.05;     // challenger must beat the primary by this
-const CHURN_MS = 3000;             // clear a frozen list that keeps flipping
+const PROPOSITION_CONFIDENCE = 0.5;
+const STABLE_TICKS = 3; // ~1.5s at the 500ms scan rate
+const CHALLENGE_MARGIN = 0.05; // challenger must beat the primary by this
+const CHURN_MS = 3000; // clear a frozen list that keeps flipping
 
 // Domain pre-filter: if domain classification margin is below this, search all cards
 const DOMAIN_MARGIN_THRESHOLD = 0.15;
@@ -222,7 +236,6 @@ function clearOverlay() {
   if (propositionsRow) propositionsRow.innerHTML = '';
   lastPropositionKey = '';
   displayItems = [];
-  displayPrimaryId = null;
   pendingPrimaryId = null;
   pendingTicks = 0;
   updateHint(false);
@@ -262,12 +275,10 @@ function renderPropositions(items, margin) {
   const visible = !propositionsEl.classList.contains('hidden');
   if (key === lastPropositionKey && visible) {
     displayItems = items;
-    displayPrimaryId = items[0]?.card.id ?? null;
     return;
   }
   lastPropositionKey = key;
   displayItems = items;
-  displayPrimaryId = items[0]?.card.id ?? null;
   propositionsRow.innerHTML = '';
   items.forEach((item, index) => {
     const c = item.card;
@@ -284,7 +295,7 @@ function renderPropositions(items, margin) {
       ${stats ? `<span class="candidate-stats">${escapeHtml(stats)}</span>` : ''}
       ${isPrimary ? '<span class="proposition-add">Tap to add</span>' : ''}
     `;
-    btn.addEventListener('click', (e) => {
+    btn.addEventListener('click', e => {
       e.stopPropagation();
       if (acceptingCard) return;
       acceptingCard = true;
@@ -298,11 +309,13 @@ function renderPropositions(items, margin) {
           startBlockedState(listIds);
           setStatusGuarded(blockedStatusMsg);
         })
-        .catch((err) => {
+        .catch(err => {
           console.error('Could not add card:', err);
           setStatus('Could not add that card', true);
         })
-        .finally(() => { acceptingCard = false; });
+        .finally(() => {
+          acceptingCard = false;
+        });
     });
     propositionsRow.appendChild(btn);
   });
@@ -331,7 +344,9 @@ function updateTorchUI() {
 async function setTorch(on, persistPreference = true) {
   if (persistPreference) {
     torchEnabled = Boolean(on);
-    try { localStorage.setItem('riftbound-torch', torchEnabled ? 'true' : 'false'); } catch (_) {}
+    try {
+      localStorage.setItem('riftbound-torch', torchEnabled ? 'true' : 'false');
+    } catch (_) {}
   }
   updateTorchUI();
   if (!torchSupported || !videoTrack || videoTrack.readyState !== 'live') return;
@@ -433,7 +448,7 @@ function logScanEvent(outcome, card, confidence, margin) {
       outcome, // 'domain-switch' | 'proposition-tap' | 'proposition-dismiss'
       card: card ? card.name : null,
       confidence: confidence != null ? Math.round(confidence * 100) : null,
-      margin: margin != null ? Math.round(margin * 1000) / 1000 : null,
+      margin: margin != null ? Math.round(margin * 1000) / 1000 : null
     });
     if (events.length > 200) events.splice(0, events.length - 200);
     localStorage.setItem(TELEMETRY_KEY, JSON.stringify(events));
@@ -443,7 +458,9 @@ function logScanEvent(outcome, card, confidence, margin) {
 function cleanupCameraStream() {
   if (videoStream) {
     videoStream.getTracks().forEach(t => {
-      try { t.stop(); } catch (_) {}
+      try {
+        t.stop();
+      } catch (_) {}
     });
     videoStream = null;
   }
@@ -469,18 +486,18 @@ async function startCamera() {
         video: {
           facingMode: { ideal: 'environment' },
           width: { ideal: 1920 },
-          height: { ideal: 1080 },
+          height: { ideal: 1080 }
         },
-        audio: false,
+        audio: false
       });
     } catch (_) {
       stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: 'environment' },
           width: { ideal: 1280 },
-          height: { ideal: 720 },
+          height: { ideal: 720 }
         },
-        audio: false,
+        audio: false
       });
     }
     videoStream = stream;
@@ -490,7 +507,9 @@ async function startCamera() {
         console.warn('Camera track ended — will restart on resume');
         cleanupCameraStream();
         if (!document.hidden && currentTab === 'scan') {
-          startCamera().then(ok => { if (ok) startAutoScanLoop(); });
+          startCamera().then(ok => {
+            if (ok) startAutoScanLoop();
+          });
         }
       });
     }
@@ -568,7 +587,10 @@ function captureCardFrameRgba(cropScale = 1, offX = 0, offY = 0) {
 // --- Auto-scan loop ---
 
 function updateScanningUI() {
-  cardFrame.classList.toggle('scanning', autoScanLoopActive && currentTab === 'scan' && !manualDialog.open);
+  cardFrame.classList.toggle(
+    'scanning',
+    autoScanLoopActive && currentTab === 'scan' && !manualDialog.open
+  );
 }
 
 function scheduleNextAutoScan() {
@@ -619,7 +641,13 @@ async function autoScanTick() {
     }
 
     const scales = [0.9, 1.0, 1.1];
-    const offsets = [[0, 0], [0, -0.1], [0, 0.1], [-0.1, 0], [0.1, 0]];
+    const offsets = [
+      [0, 0],
+      [0, -0.1],
+      [0, 0.1],
+      [-0.1, 0],
+      [0.1, 0]
+    ];
     let bestMatch = null;
     for (const scale of scales) {
       for (const [ox, oy] of offsets) {
@@ -808,7 +836,13 @@ function triggerImmediateScan() {
     clearTimeout(autoScanTimer);
     autoScanTimer = null;
   }
-  if (autoScanLoopActive && currentTab === 'scan' && !scanBusy && !manualDialog.open && !document.hidden) {
+  if (
+    autoScanLoopActive &&
+    currentTab === 'scan' &&
+    !scanBusy &&
+    !manualDialog.open &&
+    !document.hidden
+  ) {
     autoScanTick();
   } else {
     scheduleNextAutoScan();
@@ -820,7 +854,9 @@ domainPillsEl?.querySelectorAll('.pill').forEach(pill => {
     const domain = pill.dataset.domain;
     if (!DOMAINS.includes(domain) || domain === userDomain) return;
     userDomain = domain;
-    try { localStorage.setItem(DOMAIN_STORAGE_KEY, domain); } catch (_) {}
+    try {
+      localStorage.setItem(DOMAIN_STORAGE_KEY, domain);
+    } catch (_) {}
     applyDomainPills();
     logScanEvent('domain-switch', null, null, null);
     resetStickyState();
@@ -828,7 +864,7 @@ domainPillsEl?.querySelectorAll('.pill').forEach(pill => {
   });
 });
 
-propsNoneBtn?.addEventListener('click', (e) => {
+propsNoneBtn?.addEventListener('click', e => {
   e.stopPropagation();
   logScanEvent('proposition-dismiss', currentBestCard, currentBestConfidence, currentBestMargin);
   const ids = displayItems.length
@@ -962,7 +998,7 @@ function handlePickBuildOption(opt) {
   if (buildMode === 'change' && activeDeck) {
     const ok = confirm(
       `Rebuild "${activeDeck.name || 'this deck'}" for ${opt.legend.name} from your collection?\n\n` +
-      'This replaces the current Legend, Main Deck, Runes and Battlefields with a fresh suggestion.'
+        'This replaces the current Legend, Main Deck, Runes and Battlefields with a fresh suggestion.'
     );
     if (!ok) return;
     const proposal = opt.deck;
@@ -980,10 +1016,10 @@ function handlePickBuildOption(opt) {
     renderActiveDeckEditor();
     setEditorNotice(
       `Rebuilt for ${opt.legend.name} — ` +
-      (opt.ownership.missingCount
-        ? `${opt.ownership.missingCount} cards missing from your collection.`
-        : 'you own every card.') +
-      ' Not saved yet.'
+        (opt.ownership.missingCount
+          ? `${opt.ownership.missingCount} cards missing from your collection.`
+          : 'you own every card.') +
+        ' Not saved yet.'
     );
     return;
   }
@@ -1049,27 +1085,26 @@ function renderActiveDeckEditor() {
   if (!activeDeck || !cardDB) return;
   const panes = [editorCardsPane, editorAddPane, editorMissingPane];
   const active = document.activeElement;
-  const activeLabel = active && panes.some(p => p && p.contains(active))
-    ? active.getAttribute('aria-label')
-    : null;
+  const activeLabel =
+    active && panes.some(p => p && p.contains(active)) ? active.getAttribute('aria-label') : null;
   editorNameInput.value = activeDeck.name || '';
   renderDeckEditorSummary(activeDeck, collection, cardDB, {
     dirty: editorDirty,
     onChooseChampion: () => openChampionDialog(),
-    onChipClick: jumpToSlot,
+    onChipClick: jumpToSlot
   });
   renderEditorDecklist(activeDeck, collection, cardDB, {
     onChangeCard: handleDeckCardChange,
     onBlockedAdd: handleBlockedAdd,
     onJumpToSlot: jumpToSlot,
-    onChooseChampion: () => openChampionDialog(),
+    onChooseChampion: () => openChampionDialog()
   });
   if (editorTab === 'add') {
     renderCardBrowser(activeDeck, collection, cardDB, browserState, {
       onChangeCard: handleDeckCardChange,
       onBlockedAdd: handleBlockedAdd,
       onShowMore: handleShowMoreCards,
-      onRuneSplit: handleRuneSplit,
+      onRuneSplit: handleRuneSplit
     });
   } else if (editorTab === 'missing') {
     renderEditorMissing(activeDeck, collection, cardDB, handleCopyMissingList);
@@ -1082,7 +1117,9 @@ function renderActiveDeckEditor() {
     let target = null;
     for (const p of panes) {
       if (!p || p.classList.contains('hidden')) continue;
-      target = [...p.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === activeLabel);
+      target = [...p.querySelectorAll('button')].find(
+        b => b.getAttribute('aria-label') === activeLabel
+      );
       if (target) break;
     }
     if (target) target.focus();
@@ -1215,7 +1252,9 @@ async function copyToClipboard(text, successMessage, button = null) {
     if (button) {
       const prev = button.textContent;
       button.textContent = 'Copied!';
-      setTimeout(() => { button.textContent = prev; }, 1500);
+      setTimeout(() => {
+        button.textContent = prev;
+      }, 1500);
     }
   } catch (_) {
     prompt('Copy:', text);
@@ -1264,7 +1303,12 @@ btnModeSaved?.addEventListener('click', () => {
 
 btnModeBuild?.addEventListener('click', () => {
   if (!cardDB) return;
-  if (activeDeck && editorDirty && !confirm('You have unsaved changes to this deck. Leave without saving?')) return;
+  if (
+    activeDeck &&
+    editorDirty &&
+    !confirm('You have unsaved changes to this deck. Leave without saving?')
+  )
+    return;
   activeDeck = null;
   editorDirty = false;
   buildState = { query: '', filter: 'all' };
@@ -1357,11 +1401,14 @@ championCancelBtn?.addEventListener('click', () => championDialog.close());
 
 championDialog?.addEventListener('close', () => {
   if (activeDeck && !activeDeck.chosenChampionId && !deckEditorView.classList.contains('hidden')) {
-    setEditorNotice('No Chosen Champion yet — this deck stays Incomplete until you choose one.', true);
+    setEditorNotice(
+      'No Chosen Champion yet — this deck stays Incomplete until you choose one.',
+      true
+    );
   }
 });
 
-window.addEventListener('beforeunload', (e) => {
+window.addEventListener('beforeunload', e => {
   if (activeDeck && editorDirty) {
     e.preventDefault();
     e.returnValue = '';
@@ -1380,13 +1427,13 @@ async function migrateStoredDecks() {
       mainDeck: deck.mainDeck || {},
       runeDeck: deck.runeDeck || {},
       chosenChampionId: deck.chosenChampionId || null,
-      championField: 'chosenChampionId' in deck,
+      championField: 'chosenChampionId' in deck
     });
     const after = JSON.stringify({
       mainDeck: next.mainDeck || {},
       runeDeck: next.runeDeck || {},
       chosenChampionId: next.chosenChampionId || null,
-      championField: true,
+      championField: true
     });
     if (before !== after) {
       try {
@@ -1413,7 +1460,7 @@ async function init() {
     loadCardDB(),
     loadCardHashes(),
     getCollection(),
-    getDecks(),
+    getDecks()
   ]);
   await migrateStoredDecks();
   setRefs(cardDB, collection);

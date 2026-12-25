@@ -26,11 +26,21 @@ function lookupCard(cardDB, cardId) {
   return (cardDB.cards || []).find(c => c.id === cardId) || null;
 }
 
-export function isLegendCard(card) { return card?.type === 'Legend'; }
-export function isRuneCard(card) { return card?.type === 'Rune'; }
-export function isBattlefieldCard(card) { return card?.type === 'Battlefield'; }
-export function isChampionUnit(card) { return card?.type === 'Unit' && hasType(card, 'Champion'); }
-export function isSignatureCard(card) { return hasType(card, 'Signature'); }
+export function isLegendCard(card) {
+  return card?.type === 'Legend';
+}
+export function isRuneCard(card) {
+  return card?.type === 'Rune';
+}
+export function isBattlefieldCard(card) {
+  return card?.type === 'Battlefield';
+}
+export function isChampionUnit(card) {
+  return card?.type === 'Unit' && hasType(card, 'Champion');
+}
+export function isSignatureCard(card) {
+  return hasType(card, 'Signature');
+}
 export function isMainDeckCard(card) {
   return Boolean(card) && ['Unit', 'Spell', 'Gear'].includes(card.type) && !hasType(card, 'Token');
 }
@@ -53,9 +63,9 @@ export function getChampionTag(legend, cardDB) {
   if (!legend || !cardDB) return null;
   const tags = (legend.tags || []).filter(Boolean);
   if (!tags.length) return null;
-  const sigTags = cardDB.signatureTags || new Set(
-    (cardDB.cards || []).filter(isSignatureCard).flatMap(c => c.tags || [])
-  );
+  const sigTags =
+    cardDB.signatureTags ||
+    new Set((cardDB.cards || []).filter(isSignatureCard).flatMap(c => c.tags || []));
   const sigMatches = tags.filter(t => sigTags.has(t));
   if (sigMatches.length) return sigMatches[0];
   const counts = cardDB.championTagCounts;
@@ -64,7 +74,10 @@ export function getChampionTag(legend, cardDB) {
     let bestCount = Infinity;
     for (const t of tags) {
       const n = counts.get(t) || 0;
-      if (n > 0 && n < bestCount) { best = t; bestCount = n; }
+      if (n > 0 && n < bestCount) {
+        best = t;
+        bestCount = n;
+      }
     }
     if (best) return best;
   }
@@ -72,18 +85,19 @@ export function getChampionTag(legend, cardDB) {
 }
 
 export function createEmptyDeck(name = 'New Deck') {
-  const id = (typeof crypto !== 'undefined' && crypto.randomUUID)
-    ? `deck-${crypto.randomUUID()}`
-    : `deck-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const id =
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? `deck-${crypto.randomUUID()}`
+      : `deck-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   return {
     id,
     name,
     legendId: null,
     chosenChampionId: null,
-    mainDeck: {},     // cardId -> count (includes the Chosen Champion)
-    runeDeck: {},     // cardId -> count
+    mainDeck: {}, // cardId -> count (includes the Chosen Champion)
+    runeDeck: {}, // cardId -> count
     battlefields: [], // up to 3 distinct-name cardIds
-    updatedAt: Date.now(),
+    updatedAt: Date.now()
   };
 }
 
@@ -120,7 +134,7 @@ export function getOwnedCountForCard(card, ownedMap) {
 export function getUniqueCardsByName(cards, collection = []) {
   const ownedIds = new Set((collection || []).filter(c => (c.count || 1) > 0).map(c => c.id));
   const best = new Map();
-  const scorePrinting = (card) => {
+  const scorePrinting = card => {
     let s = 0;
     if (ownedIds.has(card.id)) s += 100;
     if (/^\d+-\d+$/.test(card.number)) s += 10;
@@ -172,15 +186,17 @@ export function getChampionCandidates(legend, cardDB, collection = []) {
   const tag = getChampionTag(legend, cardDB);
   const legendDomains = getCardDomains(legend).filter(d => d && d !== 'Colorless');
   const ownedMap = ownershipByName(collection);
-  const pool = (cardDB.cards || []).filter(card =>
-    isChampionUnit(card) &&
-    (!tag || (card.tags || []).includes(tag)) &&
-    isCardLegalForDomains(card, legendDomains) &&
-    !isBannedCard(card, cardDB)
+  const pool = (cardDB.cards || []).filter(
+    card =>
+      isChampionUnit(card) &&
+      (!tag || (card.tags || []).includes(tag)) &&
+      isCardLegalForDomains(card, legendDomains) &&
+      !isBannedCard(card, cardDB)
   );
-  return getUniqueCardsByName(pool, collection).sort((a, b) =>
-    (getOwnedCountForCard(b, ownedMap) - getOwnedCountForCard(a, ownedMap)) ||
-    a.name.localeCompare(b.name)
+  return getUniqueCardsByName(pool, collection).sort(
+    (a, b) =>
+      getOwnedCountForCard(b, ownedMap) - getOwnedCountForCard(a, ownedMap) ||
+      a.name.localeCompare(b.name)
   );
 }
 
@@ -248,7 +264,11 @@ export function canAddCard(deck, card, cardDB) {
 function findEntryIdByName(section, card, cardDB) {
   if (!section) return null;
   const key = normalizeCardName(card.name);
-  return Object.keys(section).find(id => section[id] > 0 && normalizeCardName(lookupCard(cardDB, id)?.name) === key) || null;
+  return (
+    Object.keys(section).find(
+      id => section[id] > 0 && normalizeCardName(lookupCard(cardDB, id)?.name) === key
+    ) || null
+  );
 }
 
 export function addCardToDeck(deck, card, cardDB) {
@@ -274,7 +294,9 @@ export function removeCardFromDeck(deck, card, cardDB) {
   if (!deck || !card) return;
   if (card.type === 'Rune') {
     deck.runeDeck = deck.runeDeck || {};
-    const id = (deck.runeDeck[card.id] > 0 ? card.id : null) || findEntryIdByName(deck.runeDeck, card, cardDB);
+    const id =
+      (deck.runeDeck[card.id] > 0 ? card.id : null) ||
+      findEntryIdByName(deck.runeDeck, card, cardDB);
     if (!id) return;
     if (deck.runeDeck[id] <= 1) delete deck.runeDeck[id];
     else deck.runeDeck[id] -= 1;
@@ -282,11 +304,14 @@ export function removeCardFromDeck(deck, card, cardDB) {
   }
   if (card.type === 'Battlefield') {
     const key = normalizeCardName(card.name);
-    deck.battlefields = (deck.battlefields || []).filter(id => id !== card.id && normalizeCardName(lookupCard(cardDB, id)?.name) !== key);
+    deck.battlefields = (deck.battlefields || []).filter(
+      id => id !== card.id && normalizeCardName(lookupCard(cardDB, id)?.name) !== key
+    );
     return;
   }
   deck.mainDeck = deck.mainDeck || {};
-  const id = (deck.mainDeck[card.id] > 0 ? card.id : null) || findEntryIdByName(deck.mainDeck, card, cardDB);
+  const id =
+    (deck.mainDeck[card.id] > 0 ? card.id : null) || findEntryIdByName(deck.mainDeck, card, cardDB);
   if (!id) return;
   if (deck.mainDeck[id] <= 1) delete deck.mainDeck[id];
   else deck.mainDeck[id] -= 1;
@@ -306,7 +331,8 @@ export function setChosenChampion(deck, card, cardDB) {
   if (!deck || !card) return { ok: false, reason: 'Invalid card' };
   const legend = lookupCard(cardDB, deck.legendId);
   if (!legend) return { ok: false, reason: 'Pick a Legend first' };
-  if (!isChampionUnit(card)) return { ok: false, reason: 'Chosen Champion must be a Champion unit' };
+  if (!isChampionUnit(card))
+    return { ok: false, reason: 'Chosen Champion must be a Champion unit' };
   const tag = getChampionTag(legend, cardDB);
   if (tag && !(card.tags || []).includes(tag)) {
     return { ok: false, reason: `Chosen Champion must be a ${tag} Champion unit` };
@@ -348,7 +374,7 @@ export function applyRuneSplit(deck, domainA, countA, domainB, countB, cardDB, c
 }
 
 export function validateDeck(deck, cardDB) {
-  const errors = [];     // Rule violations -> Illegal
+  const errors = []; // Rule violations -> Illegal
   const incomplete = []; // Unfinished slots -> Incomplete
   const byId = cardDB?.byId || new Map((cardDB?.cards || []).map(c => [c.id, c]));
 
@@ -383,7 +409,10 @@ export function validateDeck(deck, cardDB) {
   for (const [cardId, count] of Object.entries(deck?.mainDeck || {})) {
     if (!(count > 0)) continue;
     const card = byId.get(cardId);
-    if (!card) { errors.push('Unknown card in Main Deck'); continue; }
+    if (!card) {
+      errors.push('Unknown card in Main Deck');
+      continue;
+    }
     mainCount += count;
     if (!isMainDeckCard(card)) badMainTypes.add(card.name);
     const key = normalizeCardName(card.name);
@@ -400,7 +429,8 @@ export function validateDeck(deck, cardDB) {
   }
 
   if (mainCount < MAIN_DECK_SIZE) incomplete.push('main');
-  else if (mainCount > MAIN_DECK_SIZE) errors.push(`Main Deck has ${mainCount} cards (exactly ${MAIN_DECK_SIZE} required)`);
+  else if (mainCount > MAIN_DECK_SIZE)
+    errors.push(`Main Deck has ${mainCount} cards (exactly ${MAIN_DECK_SIZE} required)`);
   for (const entry of mainByName.values()) {
     if (entry.count > MAX_COPIES_PER_NAME) {
       errors.push(`Max ${MAX_COPIES_PER_NAME} copies of "${entry.name}" (has ${entry.count})`);
@@ -412,7 +442,10 @@ export function validateDeck(deck, cardDB) {
   if (signatureTotal > MAX_SIGNATURE_CARDS) {
     errors.push(`Max ${MAX_SIGNATURE_CARDS} Signature cards in total (has ${signatureTotal})`);
   }
-  if (badSignatures.size) errors.push(`Signature cards must match the Legend's champion: ${[...badSignatures].join(', ')}`);
+  if (badSignatures.size)
+    errors.push(
+      `Signature cards must match the Legend's champion: ${[...badSignatures].join(', ')}`
+    );
   if (offDomainMain.size) errors.push(`Off-domain cards: ${[...offDomainMain].join(', ')}`);
   if (bannedMain.size) errors.push(`Banned in Constructed: ${[...bannedMain].join(', ')}`);
   if (badMainTypes.size) errors.push(`Cannot be in the Main Deck: ${[...badMainTypes].join(', ')}`);
@@ -431,13 +464,17 @@ export function validateDeck(deck, cardDB) {
   for (const [cardId, count] of Object.entries(deck?.runeDeck || {})) {
     if (!(count > 0)) continue;
     const card = byId.get(cardId);
-    if (!card) { errors.push('Unknown card in Rune Deck'); continue; }
+    if (!card) {
+      errors.push('Unknown card in Rune Deck');
+      continue;
+    }
     runeCount += count;
     if (card.type !== 'Rune') badRunes.add(card.name);
     if (legend && !isCardLegalForDomains(card, legendDomains)) offDomainRunes.add(card.name);
   }
   if (runeCount < RUNE_DECK_SIZE) incomplete.push('rune');
-  else if (runeCount > RUNE_DECK_SIZE) errors.push(`Rune Deck has ${runeCount} runes (must be exactly ${RUNE_DECK_SIZE})`);
+  else if (runeCount > RUNE_DECK_SIZE)
+    errors.push(`Rune Deck has ${runeCount} runes (must be exactly ${RUNE_DECK_SIZE})`);
   if (offDomainRunes.size) errors.push(`Off-domain runes: ${[...offDomainRunes].join(', ')}`);
   if (badRunes.size) errors.push(`Not Runes: ${[...badRunes].join(', ')}`);
 
@@ -458,7 +495,8 @@ export function validateDeck(deck, cardDB) {
     bfNameCounts.set(key, entry);
   }
   if (bfCount < BATTLEFIELD_COUNT) incomplete.push('battlefield');
-  else if (bfCount > BATTLEFIELD_COUNT) errors.push(`Battlefields has ${bfCount} cards (must be exactly ${BATTLEFIELD_COUNT})`);
+  else if (bfCount > BATTLEFIELD_COUNT)
+    errors.push(`Battlefields has ${bfCount} cards (must be exactly ${BATTLEFIELD_COUNT})`);
   const dupBfs = [...bfNameCounts.values()].filter(e => e.count > 1).map(e => e.name);
   if (dupBfs.length) errors.push(`Battlefields must have different names: ${dupBfs.join(', ')}`);
   if (bannedBfs.size) errors.push(`Banned Battlefields: ${[...bannedBfs].join(', ')}`);
@@ -474,7 +512,7 @@ export function validateDeck(deck, cardDB) {
     runeCount,
     bfCount,
     legendDomains,
-    championTag,
+    championTag
   };
 }
 
@@ -510,7 +548,7 @@ export function computeDeckOwnership(deck, collection, cardDB) {
         image: entry.card.image,
         needed: entry.count,
         have,
-        missing: entry.count - have,
+        missing: entry.count - have
       });
     }
   }
@@ -521,7 +559,7 @@ export function computeDeckOwnership(deck, collection, cardDB) {
     missingCount: totalCount - ownedCount,
     completeness: totalCount > 0 ? Math.round((ownedCount / totalCount) * 100) : 0,
     missingList,
-    canBuild: totalCount > 0 && ownedCount === totalCount,
+    canBuild: totalCount > 0 && ownedCount === totalCount
   };
 }
 
@@ -547,7 +585,7 @@ export function migrateDeck(deck, cardDB) {
     mainDeck: mergeByName(deck?.mainDeck, cardDB),
     runeDeck: mergeByName(deck?.runeDeck, cardDB),
     battlefields: [...(deck?.battlefields || [])],
-    chosenChampionId: deck?.chosenChampionId || null,
+    chosenChampionId: deck?.chosenChampionId || null
   };
   if (next.legendId && !next.chosenChampionId && cardDB) {
     const legend = lookupCard(cardDB, next.legendId);
@@ -560,7 +598,10 @@ export function migrateDeck(deck, cardDB) {
         const card = lookupCard(cardDB, id);
         if (!card || !isChampionUnit(card)) continue;
         if (tag && !(card.tags || []).includes(tag)) continue;
-        if (qty > bestCount) { bestId = id; bestCount = qty; }
+        if (qty > bestCount) {
+          bestId = id;
+          bestCount = qty;
+        }
       }
       if (bestId) next.chosenChampionId = bestId;
     }
@@ -572,9 +613,13 @@ export function exportDeckText(deck, cardDB) {
   const byId = cardDB?.byId || new Map((cardDB?.cards || []).map(c => [c.id, c]));
   const lines = [`# ${deck?.name || 'Untitled Deck'}`];
   const legend = deck?.legendId ? byId.get(deck.legendId) : null;
-  if (legend) lines.push(`\nLegend:\n1x ${legend.name} (${legend.set.toUpperCase()} ${legend.number})`);
+  if (legend)
+    lines.push(`\nLegend:\n1x ${legend.name} (${legend.set.toUpperCase()} ${legend.number})`);
   const chosen = deck?.chosenChampionId ? byId.get(deck.chosenChampionId) : null;
-  if (chosen) lines.push(`\nChosen Champion:\n1x ${chosen.name} (${chosen.set.toUpperCase()} ${chosen.number})`);
+  if (chosen)
+    lines.push(
+      `\nChosen Champion:\n1x ${chosen.name} (${chosen.set.toUpperCase()} ${chosen.number})`
+    );
 
   const mainEntries = Object.entries(deck?.mainDeck || {})
     .filter(([, q]) => q > 0)
@@ -611,7 +656,9 @@ export function exportDeckText(deck, cardDB) {
 export function exportMissingText(deck, collection, cardDB) {
   const own = computeDeckOwnership(deck, collection, cardDB);
   if (!own.missingList.length) return `You own every card for ${deck?.name || 'this deck'}!`;
-  const lines = [`Missing ${own.missingCount} ${own.missingCount === 1 ? 'card' : 'cards'} for ${deck?.name || 'Untitled Deck'}:`];
+  const lines = [
+    `Missing ${own.missingCount} ${own.missingCount === 1 ? 'card' : 'cards'} for ${deck?.name || 'Untitled Deck'}:`
+  ];
   for (const m of own.missingList) {
     lines.push(`${m.missing}x ${m.name} (have ${m.have} of ${m.needed})`);
   }

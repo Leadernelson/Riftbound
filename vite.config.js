@@ -12,7 +12,7 @@ export default defineConfig({
   publicDir: 'public',
   build: {
     outDir: 'dist',
-    emptyOutDir: true,
+    emptyOutDir: true
   },
   plugins: [
     {
@@ -30,12 +30,12 @@ export default defineConfig({
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'card-images',
-                expiration: { maxEntries: 200, maxAgeSeconds: 7 * 24 * 60 * 60 },
-              },
-            },
-          ],
+                expiration: { maxEntries: 200, maxAgeSeconds: 7 * 24 * 60 * 60 }
+              }
+            }
+          ]
         });
-      },
-    },
-  ],
+      }
+    }
+  ]
 });

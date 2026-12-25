@@ -16,12 +16,13 @@ const INSET = 0.04; // Crop 4% off each edge to ignore rounded black outer borde
 // Compute compact visual descriptor from raw RGBA buffer of size (W x H)
 function computeDescriptorFromRgba(rgba, width, height) {
   // 1. 17x16 grayscale for 256-bit dHash
-  const dW = 17, dH = 16;
+  const dW = 17,
+    dH = 16;
   const dGray = new Float32Array(dW * dH);
   for (let y = 0; y < dH; y++) {
-    const sy = Math.min(height - 1, Math.floor((y + 0.5) * height / dH));
+    const sy = Math.min(height - 1, Math.floor(((y + 0.5) * height) / dH));
     for (let x = 0; x < dW; x++) {
-      const sx = Math.min(width - 1, Math.floor((x + 0.5) * width / dW));
+      const sx = Math.min(width - 1, Math.floor(((x + 0.5) * width) / dW));
       const idx = (sy * width + sx) * 4;
       dGray[y * dW + x] = 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
     }
@@ -40,15 +41,19 @@ function computeDescriptorFromRgba(rgba, width, height) {
   }
 
   // 2. 4x4 RGB average color grid (48 bytes)
-  const cW = 4, cH = 4;
+  const cW = 4,
+    cH = 4;
   const colorBytes = new Uint8Array(cW * cH * 3);
   for (let cy = 0; cy < cH; cy++) {
-    const y0 = Math.floor(cy * height / cH);
-    const y1 = Math.floor((cy + 1) * height / cH);
+    const y0 = Math.floor((cy * height) / cH);
+    const y1 = Math.floor(((cy + 1) * height) / cH);
     for (let cx = 0; cx < cW; cx++) {
-      const x0 = Math.floor(cx * width / cW);
-      const x1 = Math.floor((cx + 1) * width / cW);
-      let rSum = 0, gSum = 0, bSum = 0, n = 0;
+      const x0 = Math.floor((cx * width) / cW);
+      const x1 = Math.floor(((cx + 1) * width) / cW);
+      let rSum = 0,
+        gSum = 0,
+        bSum = 0,
+        n = 0;
       for (let y = y0; y < y1; y++) {
         for (let x = x0; x < x1; x++) {
           const idx = (y * width + x) * 4;
@@ -66,15 +71,17 @@ function computeDescriptorFromRgba(rgba, width, height) {
   }
 
   // 3. 8x8 grayscale vector (64 bytes) for NCC re-ranking
-  const gW = 8, gH = 8;
+  const gW = 8,
+    gH = 8;
   const grayBytes = new Uint8Array(gW * gH);
   for (let gy = 0; gy < gH; gy++) {
-    const y0 = Math.floor(gy * height / gH);
-    const y1 = Math.floor((gy + 1) * height / gH);
+    const y0 = Math.floor((gy * height) / gH);
+    const y1 = Math.floor(((gy + 1) * height) / gH);
     for (let gx = 0; gx < gW; gx++) {
-      const x0 = Math.floor(gx * width / gW);
-      const x1 = Math.floor((gx + 1) * width / gW);
-      let sum = 0, n = 0;
+      const x0 = Math.floor((gx * width) / gW);
+      const x1 = Math.floor(((gx + 1) * width) / gW);
+      let sum = 0,
+        n = 0;
       for (let y = y0; y < y1; y++) {
         for (let x = x0; x < x1; x++) {
           const idx = (y * width + x) * 4;
@@ -89,7 +96,7 @@ function computeDescriptorFromRgba(rgba, width, height) {
   return {
     h: Buffer.from(hashBytes).toString('base64'),
     c: Buffer.from(colorBytes).toString('base64'),
-    g: Buffer.from(grayBytes).toString('base64'),
+    g: Buffer.from(grayBytes).toString('base64')
   };
 }
 
@@ -193,7 +200,7 @@ async function main() {
     inset: INSET,
     count: valid.length,
     domainSignatures,
-    cards: valid,
+    cards: valid
   };
   fs.writeFileSync(OUT_PATH, JSON.stringify(payload));
   const sizeKB = Math.round(fs.statSync(OUT_PATH).size / 1024);

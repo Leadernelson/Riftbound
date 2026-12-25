@@ -6,25 +6,31 @@ function normalizeName(name) {
 
 export async function loadCardDB() {
   if (cached) return cached;
-  const base = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL) || '/';
+  const base =
+    (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL) || '/';
   const [cardsRes, bannedRes] = await Promise.all([
     fetch(`${base}data/cards.json`),
-    fetch(`${base}data/banned.json`).catch(() => null),
+    fetch(`${base}data/banned.json`).catch(() => null)
   ]);
-  if (!cardsRes.ok) throw new Error(`Failed to load card DB: ${cardsRes.status} ${cardsRes.statusText}`);
+  if (!cardsRes.ok)
+    throw new Error(`Failed to load card DB: ${cardsRes.status} ${cardsRes.statusText}`);
   const cards = await cardsRes.json();
   let banned = null;
   if (bannedRes && bannedRes.ok) {
-    try { banned = await bannedRes.json(); } catch (_) { banned = null; }
+    try {
+      banned = await bannedRes.json();
+    } catch (_) {
+      banned = null;
+    }
   }
   cached = buildIndex(cards, banned);
   return cached;
 }
 
-function buildIndex(cards, banned = null) {
-  const byId = new Map();   // id -> card
+export function buildIndex(cards, banned = null) {
+  const byId = new Map(); // id -> card
   const byCode = new Map(); // "set-number" -> card
-  const bySet = new Map();  // "set" -> card[]
+  const bySet = new Map(); // "set" -> card[]
   for (const c of cards) {
     byId.set(c.id, c);
     const key = `${c.set}-${c.number}`.toLowerCase();
@@ -69,7 +75,7 @@ function buildIndex(cards, banned = null) {
     uniqueByName,
     championTagCounts,
     bannedNames,
-    bannedUpdated: banned?.updated || null,
+    bannedUpdated: banned?.updated || null
   };
 }
 
@@ -88,7 +94,11 @@ function normalizeNumberDigits(num) {
   const m = lower.match(/^(sp|t|r)?([0-9oilsb]+)([a-z]?)$/i);
   if (!m) return lower;
   const prefix = m[1] || '';
-  const digits = m[2].replace(/o/g, '0').replace(/[il]/g, '1').replace(/s/g, '5').replace(/b/g, '8');
+  const digits = m[2]
+    .replace(/o/g, '0')
+    .replace(/[il]/g, '1')
+    .replace(/s/g, '5')
+    .replace(/b/g, '8');
   const suffix = m[3] || '';
   return `${prefix}${digits}${suffix}`;
 }
@@ -102,7 +112,7 @@ export function parseOcr(text, knownSets = null) {
 export function parseAllOcrCandidates(text, knownSets = null) {
   if (!text) return [];
   const cleaned = text.replace(/[\r\n]+/g, ' ');
-  const re = /([A-Za-z0-9]{3})\s*[·\-•_.:|\s]\s*([A-Za-z0-9]+)(?:\s*(\*)?\s*[\/\\|]?\s*(\d{2,3}))?/g;
+  const re = /([A-Za-z0-9]{3})\s*[·\-•_.:|\s]\s*([A-Za-z0-9]+)(?:\s*(\*)?\s*[/\\|]?\s*(\d{2,3}))?/g;
   const results = [];
   let m;
   while ((m = re.exec(cleaned)) !== null) {
@@ -136,15 +146,16 @@ export function findCardByOcr(cardDB, parsed) {
 
   // 1. Star variant match: e.g. 189-star-166
   if (parsed.isStar && total) {
-    const star = cardDB.byCode.get(`${set}-${padded}-star-${total}`) ||
+    const star =
+      cardDB.byCode.get(`${set}-${padded}-star-${total}`) ||
       cardDB.byCode.get(`${set}-${num}-star-${total}`);
     if (star) return star;
   }
 
   // 2. Exact match with set total: set-number-setTotal
   if (total) {
-    const exact = cardDB.byCode.get(`${set}-${padded}-${total}`) ||
-      cardDB.byCode.get(`${set}-${num}-${total}`);
+    const exact =
+      cardDB.byCode.get(`${set}-${padded}-${total}`) || cardDB.byCode.get(`${set}-${num}-${total}`);
     if (exact) return exact;
   }
 
@@ -160,10 +171,12 @@ export function findCardByOcr(cardDB, parsed) {
   if (exactPrefix) return exactPrefix;
 
   // 5. Fallback: SP cards like "sp1" -> "sp1-005"
-  return setCards.find(c => {
-    const lower = c.number.toLowerCase();
-    return lower.startsWith(`${num}-`) || lower.startsWith(`${padded}-`);
-  }) || null;
+  return (
+    setCards.find(c => {
+      const lower = c.number.toLowerCase();
+      return lower.startsWith(`${num}-`) || lower.startsWith(`${padded}-`);
+    }) || null
+  );
 }
 
 export function findCardById(cardDB, id) {

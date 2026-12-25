@@ -17,7 +17,7 @@ import {
   getChampionTag,
   createEmptyDeck,
   validateDeck,
-  computeDeckOwnership,
+  computeDeckOwnership
 } from './decks.js';
 
 const TYPE_TARGETS = { Unit: 20, Spell: 10, Gear: 10 };
@@ -101,23 +101,30 @@ export function buildSuggestedDeck(legend, cardDB, collection = [], name = null)
         owned: ownedMap.get(key) || 0,
         cap: isUniqueCard(card, cardDB) ? 1 : 3,
         signature: isSignatureCard(card),
-        unique: isUniqueCard(card, cardDB),
+        unique: isUniqueCard(card, cardDB)
       };
     });
 
   // 1) Chosen Champion: an owned Champion unit matching the Legend's tag if possible.
   const championCandidates = candidates
-    .filter(c => isChampionUnit(c.card) && (!championTag || (c.card.tags || []).includes(championTag)))
-    .sort((a, b) => (Number(b.owned > 0) - Number(a.owned > 0)) || (b.owned - a.owned) || a.card.name.localeCompare(b.card.name));
+    .filter(
+      c => isChampionUnit(c.card) && (!championTag || (c.card.tags || []).includes(championTag))
+    )
+    .sort(
+      (a, b) =>
+        Number(b.owned > 0) - Number(a.owned > 0) ||
+        b.owned - a.owned ||
+        a.card.name.localeCompare(b.card.name)
+    );
   const chosen = championCandidates[0] || null;
 
   const state = {
     typeCounts: {},
     energyCounts: new Array(ENERGY_TARGETS.length).fill(0),
     nameCounts: new Map(),
-    sigCount: 0,
+    sigCount: 0
   };
-  const addOne = (cand) => {
+  const addOne = cand => {
     deck.mainDeck[cand.card.id] = (deck.mainDeck[cand.card.id] || 0) + 1;
     state.nameCounts.set(cand.key, (state.nameCounts.get(cand.key) || 0) + 1);
     state.typeCounts[cand.type] = (state.typeCounts[cand.type] || 0) + 1;
@@ -159,11 +166,16 @@ export function buildSuggestedDeck(legend, cardDB, collection = [], name = null)
 
   // 4) Battlefields: three different non-banned names, owned ones first.
   const bfCandidates = uniqueCards
-    .filter(c => c.type === 'Battlefield' && !isBannedCard(c, cardDB) && isCardLegalForDomains(c, legendDomains))
+    .filter(
+      c =>
+        c.type === 'Battlefield' &&
+        !isBannedCard(c, cardDB) &&
+        isCardLegalForDomains(c, legendDomains)
+    )
     .sort((a, b) => {
       const ao = getOwnedCountForCard(a, ownedMap) > 0 ? 1 : 0;
       const bo = getOwnedCountForCard(b, ownedMap) > 0 ? 1 : 0;
-      return (bo - ao) || a.name.localeCompare(b.name);
+      return bo - ao || a.name.localeCompare(b.name);
     });
   deck.battlefields = bfCandidates.slice(0, BATTLEFIELD_COUNT).map(c => c.id);
 
@@ -188,13 +200,14 @@ export function getLegendOptions(cardDB, collection = []) {
       deck,
       validation: validateDeck(deck, cardDB),
       ownership: computeDeckOwnership(deck, collection, cardDB),
-      ownedLegend: getOwnedCountForCard(legend, ownedMap) > 0,
+      ownedLegend: getOwnedCountForCard(legend, ownedMap) > 0
     };
   });
-  options.sort((a, b) =>
-    (a.ownership.missingCount - b.ownership.missingCount) ||
-    (Number(b.ownedLegend) - Number(a.ownedLegend)) ||
-    a.legend.name.localeCompare(b.legend.name)
+  options.sort(
+    (a, b) =>
+      a.ownership.missingCount - b.ownership.missingCount ||
+      Number(b.ownedLegend) - Number(a.ownedLegend) ||
+      a.legend.name.localeCompare(b.legend.name)
   );
   return options;
 }

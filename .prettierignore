@@ -1,0 +1,7 @@
+node_modules/
+dist/
+coverage/
+package-lock.json
+public/data/
+docs/screenshots/
+docs/social-preview.png

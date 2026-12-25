@@ -106,7 +106,10 @@ export async function clearCollection(collection) {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
     store.clear();
-    tx.oncomplete = () => { collection.length = 0; resolve(); };
+    tx.oncomplete = () => {
+      collection.length = 0;
+      resolve();
+    };
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });

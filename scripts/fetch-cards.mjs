@@ -14,16 +14,16 @@ async function main() {
 
   // Normalize: keep fields needed for OCR matching + deck building + display
   const normalized = cards.map(c => ({
-    id: c.cardCode,                          // e.g. rad-sp1-005  (unique printing id)
-    set: c.setCode,                          // e.g. rad / ogn / unf
-    number: c.cardNumber,                    // e.g. sp1-005 / 030
-    name: c.fullName || c.name,              // e.g. Ahri, Confident
-    shortName: c.name,                       // e.g. Ahri
+    id: c.cardCode, // e.g. rad-sp1-005  (unique printing id)
+    set: c.setCode, // e.g. rad / ogn / unf
+    number: c.cardNumber, // e.g. sp1-005 / 030
+    name: c.fullName || c.name, // e.g. Ahri, Confident
+    shortName: c.name, // e.g. Ahri
     subtitle: c.subtitle,
-    type: c.cardType,                        // Unit / Spell / Gear / Rune / Legend / Battlefield
+    type: c.cardType, // Unit / Spell / Gear / Rune / Legend / Battlefield
     types: c.cardTypeLabels || [],
-    domain: c.domain,                        // primary domain
-    domains: c.domains || [],                // all domains
+    domain: c.domain, // primary domain
+    domains: c.domains || [], // all domains
     energy: c.energy,
     power: c.power,
     might: c.might,
@@ -31,11 +31,14 @@ async function main() {
     image: c.imageUrl,
     sourceUrl: c.sourceUrl,
     tags: c.tags || [],
-    unique: /\[Unique\]/i.test(`${c.abilityEffective || ''}\n${c.abilityOriginal || ''}`),
+    unique: /\[Unique\]/i.test(`${c.abilityEffective || ''}\n${c.abilityOriginal || ''}`)
   }));
 
   fs.writeFileSync(OUT_FILE, JSON.stringify(normalized, null, 2));
   console.log(`Wrote ${normalized.length} cards to ${OUT_FILE}`);
 }
 
-main().catch(e => { console.error(e); process.exit(1); });
+main().catch(e => {
+  console.error(e);
+  process.exit(1);
+});

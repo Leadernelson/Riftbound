@@ -1,0 +1,71 @@
+name: Bug report
+description: Report something that is broken or not working as expected.
+title: '[Bug]: '
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please search existing issues first and do **not** include secrets, tokens, or personal data.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of the app is affected?
+      options:
+        - Card scanner
+        - Collection
+        - Deck builder
+        - Constructed legality or card data
+        - Offline / PWA install
+        - Deployment or other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Browser and device
+      description: e.g. Safari on iPhone 15, Chrome 131 on Windows 11, installed as a PWA?
+      placeholder: Browser, version, OS, device
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Tell us exactly what you did, in order.
+      placeholder: |
+        1. Open the Decks tab
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console errors or screenshots
+      description: Paste any relevant console output or drag in screenshots.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and this has not been reported yet.
+          required: true
+        - label: I reproduced this on the latest deployed version at https://leadernelson.github.io/Riftbound/.
+          required: true
