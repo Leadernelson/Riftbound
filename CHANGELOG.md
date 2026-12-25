@@ -21,6 +21,7 @@ and this project adheres to
   template, Dependabot config, and code owners.
 - Social preview image and app screenshots under `docs/`.
 - Recommended builds: up to three collection-first deck suggestions ranked by owned cards, automatic Legend selection when none is owned (marked "Legend not owned — you'll need 1 to play"), Recommended as the default in that case, and empty/no-main-deck states that avoid filler suggestions.
+- Scanner Might/Power verification: `card-hashes.json` (now ≈772 KB, format version 2) stores tiny grayscale patches of each portrait card's printed Might and Power corners. Each scan tick re-ranks the top 24 visual candidates against those patches, breaking near-ties without letting stats add confidence on their own.
 
 ### Changed
 

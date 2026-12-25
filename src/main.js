@@ -11,7 +11,9 @@ import {
   loadCardHashes,
   computeFrameDescriptor,
   matchCardFrame,
-  classifyDomain
+  classifyDomain,
+  computeStatProbe,
+  rerankWithStats
 } from './matcher.js';
 import {
   exportDeckText,
@@ -545,10 +547,7 @@ function stopCamera() {
   cleanupCameraStream();
 }
 
-// Crop strictly to .card-frame (with matching inset), accounting for object-fit: cover.
-// cropScale: distance tolerance (0.9/1.0/1.1 around the card-frame region).
-// offX/offY: off-center framing tolerance as a fraction of crop size (-0.1..0.1).
-function captureCardFrameRgba(cropScale = 1, offX = 0, offY = 0) {
+function getCardCropGeometry() {
   if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
 
   const vfRect = viewfinder.getBoundingClientRect();
@@ -575,22 +574,88 @@ function captureCardFrameRgba(cropScale = 1, offX = 0, offY = 0) {
   const sw = Math.min(vw - sx, rawSw * (1 - inset * 2));
   const sh = Math.min(vh - sy, rawSh * (1 - inset * 2));
   if (sw < 16 || sh < 16) return null;
+  return { vw, vh, sx, sy, sw, sh };
+}
 
+function getTransformedCrop(geom, cropScale, offX, offY) {
   // Base card region (inset-adjusted). Apply scale (distance) and offset
   // (off-center framing) around its center, clamped to video bounds.
-  const centerX = sx + sw / 2;
-  const centerY = sy + sh / 2;
-  const cw = sw * cropScale;
-  const ch = sh * cropScale;
-  let cx = Math.max(0, Math.min(vw - cw, centerX - cw / 2 + offX * cw));
-  let cy = Math.max(0, Math.min(vh - ch, centerY - ch / 2 + offY * ch));
+  const centerX = geom.sx + geom.sw / 2;
+  const centerY = geom.sy + geom.sh / 2;
+  const cw = geom.sw * cropScale;
+  const ch = geom.sh * cropScale;
+  const cx = Math.max(0, Math.min(geom.vw - cw, centerX - cw / 2 + offX * cw));
+  const cy = Math.max(0, Math.min(geom.vh - ch, centerY - ch / 2 + offY * ch));
   if (cw < 16 || ch < 16) return null;
+  return { cx, cy, cw, ch };
+}
+
+// Crop strictly to .card-frame (with matching inset), accounting for object-fit: cover.
+// cropScale: distance tolerance (0.9/1.0/1.1 around the card-frame region).
+// offX/offY: off-center framing tolerance as a fraction of crop size (-0.1..0.1).
+function captureCardFrameRgba(cropScale = 1, offX = 0, offY = 0) {
+  const geom = getCardCropGeometry();
+  if (!geom) return null;
+  const rect = getTransformedCrop(geom, cropScale, offX, offY);
+  if (!rect) return null;
 
   canvas.width = FRAME_W;
   canvas.height = FRAME_H;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(video, cx, cy, cw, ch, 0, 0, FRAME_W, FRAME_H);
+  ctx.drawImage(video, rect.cx, rect.cy, rect.cw, rect.ch, 0, 0, FRAME_W, FRAME_H);
   return ctx.getImageData(0, 0, FRAME_W, FRAME_H).data;
+}
+
+// Draw one inset-normalized box from the same crop transform that produced the
+// winning match, into a small RGBA patch for Might/Power verification.
+function captureNormalizedBox(geom, transform, box, outW, outH) {
+  const rect = getTransformedCrop(geom, transform.scale, transform.offX, transform.offY);
+  if (!rect) return null;
+  const bx = rect.cx + box.u0 * rect.cw;
+  const by = rect.cy + box.v0 * rect.ch;
+  const bw = (box.u1 - box.u0) * rect.cw;
+  const bh = (box.v1 - box.v0) * rect.ch;
+  const x = Math.max(0, Math.floor(bx));
+  const y = Math.max(0, Math.floor(by));
+  const right = Math.min(geom.vw, Math.ceil(bx + bw));
+  const bottom = Math.min(geom.vh, Math.ceil(by + bh));
+  const sw = right - x;
+  const sh = bottom - y;
+  if (sw < 4 || sh < 4) return null;
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(video, x, y, sw, sh, 0, 0, outW, outH);
+  return { rgba: ctx.getImageData(0, 0, outW, outH).data, width: outW, height: outH };
+}
+
+function captureStatProbe(transform) {
+  const stat = hashDB?.stat;
+  if (!stat || !transform) return null;
+  const geom = getCardCropGeometry();
+  if (!geom) return null;
+  const pad = stat.pad ?? 4;
+  const paddedBox = (box, patchW, patchH) => {
+    const padU = ((box.u1 - box.u0) * pad) / patchW;
+    const padV = ((box.v1 - box.v0) * pad) / patchH;
+    return { u0: box.u0 - padU, v0: box.v0 - padV, u1: box.u1 + padU, v1: box.v1 + padV };
+  };
+  const might = captureNormalizedBox(
+    geom,
+    transform,
+    paddedBox(stat.boxes.might, stat.mw, stat.mh),
+    stat.mw + pad * 2,
+    stat.mh + pad * 2
+  );
+  const power = captureNormalizedBox(
+    geom,
+    transform,
+    paddedBox(stat.boxes.power, stat.pw, stat.ph),
+    stat.pw + pad * 2,
+    stat.ph + pad * 2
+  );
+  if (!might || !power) return null;
+  return computeStatProbe(stat, { might, power });
 }
 
 // --- Auto-scan loop ---
@@ -658,6 +723,7 @@ async function autoScanTick() {
       [0.1, 0]
     ];
     let bestMatch = null;
+    let bestTransform = null;
     for (const scale of scales) {
       for (const [ox, oy] of offsets) {
         const rgba = captureCardFrameRgba(scale, ox, oy);
@@ -666,11 +732,20 @@ async function autoScanTick() {
         const match = matchCardFrame(hashDB, descriptor, cardDB, scanDomain, strictDomain);
         if (match && (!bestMatch || match.best.confidence > bestMatch.best.confidence)) {
           bestMatch = match;
+          bestTransform = { scale, offX: ox, offY: oy };
           // Confident enough — no need to keep searching crops/scales.
           if (bestMatch.best.confidence >= 0.95) break;
         }
       }
       if (bestMatch && bestMatch.best.confidence >= 0.95) break;
+    }
+
+    // Verify the printed Might/Power corners of the winning crop against the
+    // top candidates. Only relative stat differences re-rank; a blurry or
+    // occluded corner cannot invent confidence on its own.
+    if (bestMatch && bestTransform && hashDB.stat) {
+      const probe = captureStatProbe(bestTransform);
+      if (probe) bestMatch = rerankWithStats(bestMatch, probe);
     }
     const now = Date.now();
 

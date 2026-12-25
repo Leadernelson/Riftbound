@@ -26,6 +26,7 @@ A lightweight, offline-first Progressive Web App (PWA) for scanning physical **R
 ## Features
 
 - **Continuous visual card scanner** — Hold a Riftbound card upright inside the `63:88` viewfinder and it matches continuously against precomputed perceptual fingerprints for all **1,407** official cards. There is no per-card scan tap and no camera OCR; **Rescan** just refreshes the loop.
+- **Might & Power verification** — Each portrait card also stores tiny grayscale patches of its printed **Might** (top-right) and **Power** (top-left) corners. After the visual pass, the scanner re-scores the top 24 candidates against those patches with a small shift search, so a close runner-up with the printed stats beats a visually similar wrong card. Stats only change the order; they never add confidence on their own.
 - **Explicit propositions, never auto-add** — When the best match reaches 50% confidence, up to five cards are offered: one emphasized primary plus a compact row of alternatives. Each chip shows the card's **Might (M)** and **Power (P)**. Tap a chip to add it; the scan panel stays open.
 - **Stable, non-jumping list** — The list only changes when a challenger beats the current primary by 5% and holds that lead for ~1.5 s (3 ticks), with both at or above 50%. While the raw match is still moving, the current list stays visible with a subtle "Hold steady — scanning" hint. If no confident candidate persists for ~3 s, the list clears.
 - **No instant return after an action** — After tapping a card or choosing **None of these**, the row hides and blocks the previous list until a _different_ card becomes the confident best (and stabilizes the same way). This keeps a wrong or duplicate list from immediately reappearing.
@@ -45,14 +46,15 @@ A lightweight, offline-first Progressive Web App (PWA) for scanning physical **R
 
 ## How the Scanner Works
 
-Instead of slow, fragile browser OCR, every card in `public/data/cards.json` is pre-hashed once at build time (`scripts/build-card-hashes.mjs`) into `public/data/card-hashes.json` (≈356 KB):
+Instead of slow, fragile browser OCR, every card in `public/data/cards.json` is pre-hashed once at build time (`scripts/build-card-hashes.mjs`) into `public/data/card-hashes.json` (≈772 KB):
 
 1. Crops 4% off each edge to ignore rounded outer-border jitter.
 2. Computes a **256-bit dHash** (`17×16` grayscale horizontal gradient bits).
 3. Computes a **4×4 average RGB color grid** (brightness-normalized at match time).
 4. Computes an **8×8 grayscale vector** for fast **Normalized Cross-Correlation (NCC)** re-ranking of the top 60 candidates.
+5. Stores two small 4-bit grayscale patches of the printed **Might** corner (`24×12`) and **Power** pips (`8×20`). Landscape battlefields have no stat patches and match on visuals only.
 
-On your phone, each scan tick captures 15 crops (3 scales × 5 framing offsets) of the viewfinder, matches them in plain JavaScript against all 1,407 cards, and keeps the best result. Ticks run every 500 ms.
+On your phone, each scan tick captures 15 crops (3 scales × 5 framing offsets) of the viewfinder, matches them in plain JavaScript against all 1,407 cards, and keeps the best result. Ticks run every 500 ms. The winning crop is then checked against the Might/Power patches of the top 24 visual candidates: the candidate whose stat patches fit the frame best keeps its confidence, and weaker fits are pulled down by at most 0.35, so stats break near-ties without rescuing a weak visual match. A padded capture with a small shift search tolerates slight framing error.
 
 ### Continuous propositions & stability
 
@@ -144,11 +146,11 @@ npm run benchmark-match
 │   ├── data/
 │   │   ├── cards.json            # 1,407 official Riftbound cards
 │   │   ├── banned.json           # 1v1 Constructed banned cards & battlefields
-│   │   └── card-hashes.json      # Precomputed visual fingerprints (≈356 KB)
+│   │   └── card-hashes.json      # Visual fingerprints + Might/Power patches (≈772 KB)
 │   └── manifest.json             # PWA manifest
 ├── scripts/
 │   ├── fetch-cards.mjs           # Card database scraper/updater
-│   ├── build-card-hashes.mjs     # Perceptual hash generator (uses sharp)
+│   ├── build-card-hashes.mjs     # Perceptual hash + Might/Power patch generator (uses sharp)
 │   └── benchmark-match.mjs       # Matcher accuracy benchmark (200 cards)
 ├── src/
 │   ├── main.js                   # App state, camera lifecycle, deck builder UI wiring

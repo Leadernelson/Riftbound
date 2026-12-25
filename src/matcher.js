@@ -106,6 +106,51 @@ function popcount32(x) {
   return (x * 0x01010101) >>> 24;
 }
 
+// Printed Might (top-right shield) and Power (top-left pips) sit in fixed card
+// corners. Small grayscale patches of those regions are precomputed per card
+// and re-checked against the camera frame to separate visually close matches.
+export const STAT_BOXES = {
+  might: { u0: 0.73, v0: 0, u1: 1, v1: 0.12 },
+  power: { u0: 0, v0: 0.1, u1: 0.095, v1: 0.285 }
+};
+export const STAT_PATCH = { mw: 24, mh: 12, pw: 8, ph: 20, pad: 4 };
+// Max confidence shift from stat verification (relative to the best stat match)
+const STAT_WEIGHT = 0.35;
+
+function statGrayFromRgba(rgba, width, height) {
+  const gray = new Float32Array(width * height);
+  for (let i = 0; i < gray.length; i++) {
+    const v = 0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2];
+    gray[i] = v > 245 ? 245 : v;
+  }
+  return gray;
+}
+
+// Contrast-stretch a grayscale patch and pack it as 4-bit values (base64).
+export function packStatPatch(rgba, width, height) {
+  const stretched = contrastStretch(statGrayFromRgba(rgba, width, height));
+  const count = width * height;
+  const bytes = new Uint8Array((count + 1) >> 1);
+  for (let i = 0; i < count; i++) {
+    const q = Math.max(0, Math.min(15, Math.round((stretched[i] / 255) * 15)));
+    if (i & 1) bytes[i >> 1] |= q;
+    else bytes[i >> 1] |= q << 4;
+  }
+  return btoa(String.fromCharCode(...bytes));
+}
+
+export function decodeStatPatch(b64, width, height) {
+  const bytes = decodeBase64(b64);
+  const count = width * height;
+  const gray = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const byte = bytes[i >> 1] || 0;
+    const q = i & 1 ? byte & 15 : byte >> 4;
+    gray[i] = (q / 15) * 255;
+  }
+  return normalizeGray(gray);
+}
+
 export async function loadCardHashes() {
   if (cachedHashes) return cachedHashes;
   const base =
@@ -113,18 +158,27 @@ export async function loadCardHashes() {
   const res = await fetch(`${base}data/card-hashes.json`);
   if (!res.ok) throw new Error(`Failed to load card hashes: ${res.status} ${res.statusText}`);
   const raw = await res.json();
-  const entries = raw.cards.map(c => ({
-    id: c.id,
-    domain: c.domain || 'Colorless',
-    h: bytesToUint32Array(decodeBase64(c.h)),
-    c: normalizeColor(decodeBase64(c.c)),
-    g: normalizeGray(decodeBase64(c.g))
-  }));
+  const stat = raw.stat && raw.stat.mw ? { pad: 4, ...raw.stat } : null;
+  const entries = raw.cards.map(c => {
+    const entry = {
+      id: c.id,
+      domain: c.domain || 'Colorless',
+      h: bytesToUint32Array(decodeBase64(c.h)),
+      c: normalizeColor(decodeBase64(c.c)),
+      g: normalizeGray(decodeBase64(c.g))
+    };
+    if (stat && c.sm && c.sp) {
+      entry.statM = decodeStatPatch(c.sm, stat.mw, stat.mh);
+      entry.statP = decodeStatPatch(c.sp, stat.pw, stat.ph);
+    }
+    return entry;
+  });
   cachedHashes = {
     version: raw.version,
     inset: raw.inset ?? 0.04,
     entries,
-    domainSignatures: raw.domainSignatures || {}
+    domainSignatures: raw.domainSignatures || {},
+    stat
   };
   return cachedHashes;
 }
@@ -313,7 +367,15 @@ export function matchCardFrame(hashDB, descriptor, cardDB, domain, strictDomain 
     const confidence = 0.4 * item.hashSim + 0.35 * item.colorSim + 0.25 * nccSim;
     const card = byId.get(e.id);
     if (card) {
-      refined.push({ card, confidence, hashSim: item.hashSim, colorSim: item.colorSim, nccSim });
+      refined.push({
+        card,
+        confidence,
+        hashSim: item.hashSim,
+        colorSim: item.colorSim,
+        nccSim,
+        statM: e.statM,
+        statP: e.statP
+      });
     }
   }
 
@@ -323,6 +385,120 @@ export function matchCardFrame(hashDB, descriptor, cardDB, domain, strictDomain 
   return {
     best: refined[0],
     second: refined[1] || null,
-    topCandidates: refined.slice(0, 5)
+    topCandidates: refined.slice(0, 5),
+    allCandidates: refined
+  };
+}
+
+function statTexture(patch, width, height) {
+  if (!patch || patch.width !== width || patch.height !== height) return null;
+  return statGrayFromRgba(patch.rgba, width, height);
+}
+
+// Turn captured Might/Power regions (with `pad` pixels of slack on every side)
+// into probe textures. Returns null when the captures are missing or malformed.
+export function computeStatProbe(stat, patches) {
+  if (!stat || !patches) return null;
+  const pad = stat.pad ?? 4;
+  const m = statTexture(patches.might, stat.mw + pad * 2, stat.mh + pad * 2);
+  const p = statTexture(patches.power, stat.pw + pad * 2, stat.ph + pad * 2);
+  if (!m || !p) return null;
+  return { m, p, mw: stat.mw, mh: stat.mh, pw: stat.pw, ph: stat.ph, pad };
+}
+
+// Pre-normalize every sub-window of a padded probe texture so candidate
+// comparison is just a dot product per window.
+function normalizedWindows(tex, texW, texH, pw, ph, pad) {
+  const n = pw * ph;
+  const windows = [];
+  for (let oy = 0; oy <= pad * 2; oy++) {
+    for (let ox = 0; ox <= pad * 2; ox++) {
+      const win = new Float32Array(n);
+      let sum = 0;
+      for (let y = 0; y < ph; y++) {
+        const base = (oy + y) * texW + ox;
+        for (let x = 0; x < pw; x++) {
+          const v = tex[base + x];
+          win[y * pw + x] = v;
+          sum += v;
+        }
+      }
+      const mean = sum / n;
+      let normSq = 0;
+      for (let i = 0; i < n; i++) {
+        const v = win[i] - mean;
+        win[i] = v;
+        normSq += v * v;
+      }
+      const inv = normSq > 1e-6 ? 1 / Math.sqrt(normSq) : 0;
+      for (let i = 0; i < n; i++) win[i] *= inv;
+      windows.push(win);
+    }
+  }
+  return windows;
+}
+
+function bestWindowNcc(windows, ref) {
+  let best = -1;
+  for (const win of windows) {
+    let dot = 0;
+    for (let i = 0; i < ref.length; i++) dot += win[i] * ref[i];
+    if (dot > best) best = dot;
+  }
+  return Math.max(0, Math.min(1, (best + 1) * 0.5));
+}
+
+// Re-rank the best visual candidates with the printed Might/Power check. Only
+// relative differences matter: the candidate whose stat patches fit the probe
+// best keeps its visual confidence, while weaker fits are pulled down. A wider
+// pool than the displayed five lets a visually close runner-up recover.
+export function rerankWithStats(result, probe, limit = 24) {
+  if (!result || !probe) return result;
+  const source = result.allCandidates || result.topCandidates || [];
+  if (source.length < 2) return result;
+  const candidates = source.slice(0, Math.max(2, limit));
+  const winM = normalizedWindows(
+    probe.m,
+    probe.mw + probe.pad * 2,
+    probe.mh + probe.pad * 2,
+    probe.mw,
+    probe.mh,
+    probe.pad
+  );
+  const winP = normalizedWindows(
+    probe.p,
+    probe.pw + probe.pad * 2,
+    probe.ph + probe.pad * 2,
+    probe.pw,
+    probe.ph,
+    probe.pad
+  );
+  const scores = candidates.map(c => {
+    if (!c.statM || !c.statP) return null;
+    return 0.65 * bestWindowNcc(winM, c.statM) + 0.35 * bestWindowNcc(winP, c.statP);
+  });
+  const known = scores.filter(s => s != null);
+  if (!known.length) return result;
+  const bestStat = Math.max(...known);
+  const reranked = candidates
+    .map((c, idx) => {
+      const s = scores[idx];
+      const base = c.baseConfidence ?? c.confidence;
+      const bonus = s == null ? 0 : STAT_WEIGHT * (s - bestStat);
+      return {
+        ...c,
+        baseConfidence: base,
+        statSimilarity: s,
+        confidence: Math.max(0, Math.min(1, base + bonus)),
+        _order: idx
+      };
+    })
+    .sort((a, b) => b.confidence - a.confidence || a._order - b._order)
+    .map(({ _order, ...rest }) => rest);
+  return {
+    best: reranked[0],
+    second: reranked[1] || null,
+    topCandidates: reranked.slice(0, 5),
+    allCandidates: reranked
   };
 }

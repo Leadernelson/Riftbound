@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import sharp from 'sharp';
 import { fileURLToPath } from 'url';
+import { STAT_BOXES, STAT_PATCH, packStatPatch } from '../src/matcher.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -136,7 +137,57 @@ async function processCard(card) {
     .toBuffer({ resolveWithObject: true });
 
   const desc = computeDescriptorFromRgba(data, info.width, info.height);
-  return { id: card.id, domain: card.domain || 'Colorless', ...desc };
+  // Portrait cards keep Might top-right and Power under the energy cost.
+  // Landscape battlefields skip the stat patches and scan on visuals only.
+  let sm = null;
+  let sp = null;
+  if (h > w) {
+    sm = await computeStatPatch(
+      buf,
+      w,
+      h,
+      left,
+      top,
+      cw,
+      ch,
+      STAT_BOXES.might,
+      STAT_PATCH.mw,
+      STAT_PATCH.mh
+    );
+    sp = await computeStatPatch(
+      buf,
+      w,
+      h,
+      left,
+      top,
+      cw,
+      ch,
+      STAT_BOXES.power,
+      STAT_PATCH.pw,
+      STAT_PATCH.ph
+    );
+  }
+  const entry = { id: card.id, domain: card.domain || 'Colorless', ...desc };
+  if (sm && sp) {
+    entry.sm = sm;
+    entry.sp = sp;
+  }
+  return entry;
+}
+
+async function computeStatPatch(buf, imgW, imgH, left, top, cw, ch, box, targetW, targetH) {
+  const x = left + Math.round(box.u0 * cw);
+  const y = top + Math.round(box.v0 * ch);
+  const width = Math.min(imgW - x, Math.round((box.u1 - box.u0) * cw));
+  const height = Math.min(imgH - y, Math.round((box.v1 - box.v0) * ch));
+  if (x < 0 || y < 0 || width < 2 || height < 2) return null;
+  const { data } = await sharp(buf)
+    .extract({ left: x, top: y, width, height })
+    .resize(targetW, targetH, { fit: 'fill' })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return packStatPatch(data, targetW, targetH);
 }
 
 async function main() {
@@ -196,15 +247,19 @@ async function main() {
   }
 
   const payload = {
-    version: 1,
+    version: 2,
     inset: INSET,
     count: valid.length,
+    stat: { boxes: STAT_BOXES, ...STAT_PATCH },
     domainSignatures,
     cards: valid
   };
   fs.writeFileSync(OUT_PATH, JSON.stringify(payload));
   const sizeKB = Math.round(fs.statSync(OUT_PATH).size / 1024);
-  console.log(`Wrote ${valid.length} card hashes to ${OUT_PATH} (${sizeKB} KB)`);
+  const withStats = valid.filter(e => e.sm && e.sp).length;
+  console.log(
+    `Wrote ${valid.length} card hashes to ${OUT_PATH} (${sizeKB} KB, ${withStats} with Might/Power patches)`
+  );
   if (failed > 0) process.exitCode = 1;
 }
 
