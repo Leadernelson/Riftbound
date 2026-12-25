@@ -28,6 +28,12 @@ and this project adheres to
   local storage keys are unchanged; descriptive references to Riftbound remain,
   along with updated trademark attribution.
 
+### Fixed
+
+- Patched two moderate transitive advisories in development dependencies with
+  npm overrides (`glob` ^14.0.6, `minimatch` ^11.0.8). Build, test, and
+  production checks pass.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added
