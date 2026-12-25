@@ -715,12 +715,26 @@ async function autoScanTick() {
     }
 
     const scales = [0.9, 1.0, 1.1];
+    // Full-step offsets (±0.1) plus half steps (±0.05) on axes and diagonals,
+    // so off-center and diagonally shifted cards still land inside a crop.
     const offsets = [
       [0, 0],
       [0, -0.1],
       [0, 0.1],
       [-0.1, 0],
-      [0.1, 0]
+      [0.1, 0],
+      [-0.1, -0.1],
+      [-0.1, 0.1],
+      [0.1, -0.1],
+      [0.1, 0.1],
+      [0, -0.05],
+      [0, 0.05],
+      [-0.05, 0],
+      [0.05, 0],
+      [-0.05, -0.05],
+      [-0.05, 0.05],
+      [0.05, -0.05],
+      [0.05, 0.05]
     ];
     let bestMatch = null;
     let bestTransform = null;

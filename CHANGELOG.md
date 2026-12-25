@@ -29,6 +29,10 @@ and this project adheres to
   Riftbound trademark as its name. The GitHub repository name, Pages URL, and
   local storage keys are unchanged; descriptive references to Riftbound remain,
   along with updated trademark attribution.
+- Scanner crop grid now tests 17 framing offsets per scale (center, diagonal
+  ±10%, and half steps at ±5%) instead of 5, so diagonally shifted and slightly
+  off-center cards stay in the visual candidate list. Crops still stop early once
+  one reaches 95% confidence.
 
 ### Fixed
 
