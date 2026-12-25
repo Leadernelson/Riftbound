@@ -80,7 +80,7 @@ The scanner shows candidates instead of guessing:
 
 ## Tech Stack
 
-- **Vite 5** (vanilla ES modules + CSS)
+- **Vite 8** (vanilla ES modules + CSS)
 - **IndexedDB** for local collection and deck persistence
 - **Workbox** (`workbox-build`) for PWA service worker & offline caching
 - **sharp** (dev-only) for generating perceptual card hashes and images
@@ -189,8 +189,11 @@ branching, commit style, and pull request expectations. Please also follow the
 - [ ] **Batch / rapid scan feedback** — Subtle audio chime or haptic vibration (`navigator.vibrate`) when a card is added.
 - [ ] **Foil & glare handling** — Benchmark and tune descriptors on real foil/sleeved cards photographed at slight angles.
 
-### Longer Term
+### Long-term goals
 
+- [ ] **Multiple collection profiles** — Keep separate collections for different players or play groups, with explicit profile switching so card counts are never mixed.
+- [ ] **Optional cross-device sync** — Let users sync collections and decks through storage they choose, while keeping local IndexedDB storage and offline use as the default.
+- [ ] **Additional play formats** — Explore Draft/Limited support with data-driven rules, without compromising the reliability of the current 1v1 Constructed builder.
 - [ ] **Share custom decks** — Share built decks via copied/exportable text and re-import them.
 - [ ] **Wishlist / shopping list** — Generate a combined missing-cards list across multiple target decks.
 - [ ] **Automated set updates** — Run `fetch-cards` and `build-hashes` via a scheduled GitHub Action whenever new Riftbound sets release.
