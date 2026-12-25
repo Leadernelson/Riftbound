@@ -9,7 +9,7 @@ import {
   decodeBase64,
   bytesToUint32Array,
   normalizeColor,
-  normalizeGray,
+  normalizeGray
 } from '../src/matcher.js';
 
 // Offline diagnostic: perturb each card's stored descriptor (lighting / blur
@@ -24,11 +24,11 @@ function loadJson(rel) {
 
 function buildHashDB() {
   const raw = loadJson('public/data/card-hashes.json');
-  const entries = raw.cards.map((c) => ({
+  const entries = raw.cards.map(c => ({
     id: c.id,
     h: bytesToUint32Array(decodeBase64(c.h)),
     c: normalizeColor(decodeBase64(c.c)),
-    g: normalizeGray(decodeBase64(c.g)),
+    g: normalizeGray(decodeBase64(c.g))
   }));
   return { version: raw.version, inset: raw.inset ?? 0.04, entries };
 }
@@ -67,7 +67,7 @@ function perturb(entry) {
   return {
     h: new Uint32Array(entry.h),
     c: normalizeColorVec(qC),
-    g: normalizeGrayVec(qG),
+    g: normalizeGrayVec(qG)
   };
 }
 
@@ -75,7 +75,7 @@ async function main() {
   const hashDB = buildHashDB();
   const cardsRaw = loadJson('public/data/cards.json');
   const cardDB = {
-    cards: Array.isArray(cardsRaw) ? cardsRaw : cardsRaw.cards,
+    cards: Array.isArray(cardsRaw) ? cardsRaw : cardsRaw.cards
   };
 
   const entries = hashDB.entries;
@@ -93,7 +93,7 @@ async function main() {
     if (!result) continue;
 
     const bestId = result.best.card.id;
-    const topIds = result.topCandidates.map((c) => c.card.id);
+    const topIds = result.topCandidates.map(c => c.card.id);
     const gap = result.best.confidence - (result.second ? result.second.confidence : 0);
     gaps.push(gap);
 
@@ -104,13 +104,19 @@ async function main() {
 
   const avgGap = gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : 0;
   console.log(`Benchmark: ${sampleSize} cards`);
-  console.log(`  Top-1 accuracy:   ${top1}/${sampleSize} (${Math.round((100 * top1) / sampleSize)}%)`);
-  console.log(`  Top-3 accuracy:   ${top3}/${sampleSize} (${Math.round((100 * top3) / sampleSize)}%)`);
-  console.log(`  Top-5 accuracy:   ${top5}/${sampleSize} (${Math.round((100 * top5) / sampleSize)}%)`);
+  console.log(
+    `  Top-1 accuracy:   ${top1}/${sampleSize} (${Math.round((100 * top1) / sampleSize)}%)`
+  );
+  console.log(
+    `  Top-3 accuracy:   ${top3}/${sampleSize} (${Math.round((100 * top3) / sampleSize)}%)`
+  );
+  console.log(
+    `  Top-5 accuracy:   ${top5}/${sampleSize} (${Math.round((100 * top5) / sampleSize)}%)`
+  );
   console.log(`  Avg best-second gap: ${avgGap.toFixed(3)}`);
 }
 
-main().catch((e) => {
+main().catch(e => {
   console.error('Benchmark failed:', e);
   process.exit(1);
 });
