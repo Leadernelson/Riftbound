@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import sharp from 'sharp';
 import { fileURLToPath } from 'url';
-import { STAT_BOXES, STAT_PATCH, packStatPatch } from '../src/matcher.js';
+import { STAT_BOXES, STAT_PATCH, STAT_FEATURES, packStatPatch } from '../src/matcher.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -137,8 +137,8 @@ async function processCard(card) {
     .toBuffer({ resolveWithObject: true });
 
   const desc = computeDescriptorFromRgba(data, info.width, info.height);
-  // Portrait cards keep Might top-right and Power under the energy cost.
-  // Landscape battlefields skip the stat patches and scan on visuals only.
+  // Portrait cards keep Might top-right and the cost (Power) number top-left.
+  // Landscape battlefields skip the stat patches and rank on visuals only.
   let sm = null;
   let sp = null;
   if (h > w) {
@@ -152,7 +152,8 @@ async function processCard(card) {
       ch,
       STAT_BOXES.might,
       STAT_PATCH.mw,
-      STAT_PATCH.mh
+      STAT_PATCH.mh,
+      STAT_FEATURES.might
     );
     sp = await computeStatPatch(
       buf,
@@ -164,10 +165,11 @@ async function processCard(card) {
       ch,
       STAT_BOXES.power,
       STAT_PATCH.pw,
-      STAT_PATCH.ph
+      STAT_PATCH.ph,
+      STAT_FEATURES.power
     );
   }
-  const entry = { id: card.id, domain: card.domain || 'Colorless', ...desc };
+  const entry = { id: card.id, ...desc };
   if (sm && sp) {
     entry.sm = sm;
     entry.sp = sp;
@@ -175,7 +177,19 @@ async function processCard(card) {
   return entry;
 }
 
-async function computeStatPatch(buf, imgW, imgH, left, top, cw, ch, box, targetW, targetH) {
+async function computeStatPatch(
+  buf,
+  imgW,
+  imgH,
+  left,
+  top,
+  cw,
+  ch,
+  box,
+  targetW,
+  targetH,
+  kind
+) {
   const x = left + Math.round(box.u0 * cw);
   const y = top + Math.round(box.v0 * ch);
   const width = Math.min(imgW - x, Math.round((box.u1 - box.u0) * cw));
@@ -187,7 +201,7 @@ async function computeStatPatch(buf, imgW, imgH, left, top, cw, ch, box, targetW
     .ensureAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
-  return packStatPatch(data, targetW, targetH);
+  return packStatPatch(data, targetW, targetH, kind);
 }
 
 async function main() {
@@ -219,39 +233,11 @@ async function main() {
   await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
   const valid = results.filter(Boolean);
 
-  // Precompute per-domain average color signatures for scan-time pre-filtering.
-  // Each signature is a normalized 48-channel color grid (values around 1.0).
-  const byDomain = {};
-  for (const entry of valid) {
-    const d = entry.domain || 'Colorless';
-    if (!byDomain[d]) byDomain[d] = [];
-    byDomain[d].push(entry);
-  }
-  const domainSignatures = {};
-  for (const [d, entries] of Object.entries(byDomain)) {
-    const sum = new Float32Array(48).fill(0);
-    for (const e of entries) {
-      const buf = Buffer.from(e.c, 'base64');
-      for (let i = 0; i < 48; i++) sum[i] += buf[i];
-    }
-    const n = entries.length;
-    const mean = new Float32Array(48);
-    for (let i = 0; i < 48; i++) mean[i] = sum[i] / n;
-    const mSum = mean.reduce((a, b) => a + b, 0) || 1;
-    const normMean = new Float32Array(48);
-    // Normalize by per-channel mean brightness (matches matcher.normalizeColor),
-    // so values are around 1.0 and comparable to descriptor.c.
-    const channelMean = mSum / 48;
-    for (let i = 0; i < 48; i++) normMean[i] = mean[i] / channelMean;
-    domainSignatures[d] = Array.from(normMean);
-  }
-
   const payload = {
-    version: 2,
+    version: 3,
     inset: INSET,
     count: valid.length,
     stat: { boxes: STAT_BOXES, ...STAT_PATCH },
-    domainSignatures,
     cards: valid
   };
   fs.writeFileSync(OUT_PATH, JSON.stringify(payload));

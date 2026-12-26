@@ -21,7 +21,8 @@ and this project adheres to
   template, Dependabot config, and code owners.
 - Social preview image and app screenshots under `docs/`.
 - Recommended builds: up to three collection-first deck suggestions ranked by owned cards, automatic Legend selection when none is owned (marked "Legend not owned — you'll need 1 to play"), Recommended as the default in that case, and empty/no-main-deck states that avoid filler suggestions.
-- Scanner Might/Power verification: `card-hashes.json` (now ≈772 KB, format version 2) stores tiny grayscale patches of each portrait card's printed Might and Power corners. Each scan tick re-ranks the top 24 visual candidates against those patches, breaking near-ties without letting stats add confidence on their own.
+- Scanner fact workflow: `card-hashes.json` (now ≈827 KB, format version 3) stores gradient/high-pass feature patches for the printed Might (top-right) and Power (top-left) corners. Scanning is explicit: pick a domain, tap **Scan card** to freeze a frame, review auto-read and editable Domain/Power/Might chips, then tap a suggestion to add one copy with **Undo**. Suggestions come only from the confirmed fact bucket, ranked visually inside it, and unknown-domain cards stay reachable.
+- Scanner tests covering fact buckets, editable stat chips, domain memory, and the full capture → review → add → Undo → Retake flow against `example RAD SP4.png` when present.
 
 ### Changed
 
@@ -33,6 +34,10 @@ and this project adheres to
   ±10%, and half steps at ±5%) instead of 5, so diagonally shifted and slightly
   off-center cards stay in the visual candidate list. Crops still stop early once
   one reaches 95% confidence.
+- Replaced the continuous 500 ms scan loop, sticky proposition state, and soft
+  domain classification with a capture-once review workflow. Power/Might
+  auto-reads now come from domain-constrained exemplar matching with explicit
+  **Any**/**–** chips and leave weak or ambiguous reads unset.
 
 ### Fixed
 

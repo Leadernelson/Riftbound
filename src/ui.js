@@ -823,12 +823,22 @@ export function renderChampionDialog(deck, coll, cdb, onPickChampion) {
   }
 }
 
-export function showScanResult(card, message) {
+let scanResultTimer = null;
+
+export function showScanResult(card, message, options = {}) {
   const box = document.getElementById('last-scan');
+  if (!box) return;
+  if (scanResultTimer) {
+    clearTimeout(scanResultTimer);
+    scanResultTimer = null;
+  }
   if (!card) {
     box.innerHTML = `<div class="scan-result fail">${escapeHtml(message)}</div>`;
     return;
   }
+  const undoBtn = options.onUndo
+    ? '<button class="btn outline btn-sm" id="btn-undo-add" type="button">Undo</button>'
+    : '';
   box.innerHTML = `
     <div class="scan-result ok">
       <img src="${escapeHtml(card.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(card.name)}" />
@@ -836,12 +846,20 @@ export function showScanResult(card, message) {
         <div class="scan-name">${escapeHtml(card.name)}</div>
         <div class="scan-code">${escapeHtml(card.set.toUpperCase())} · ${escapeHtml(card.number)}</div>
       </div>
-      <div class="scan-added">Added to collection</div>
+      <div class="scan-added">${escapeHtml(message || 'Added to collection')}</div>
+      ${undoBtn}
     </div>
   `;
-  setTimeout(() => {
-    box.innerHTML = '';
-  }, 4000);
+  if (options.onUndo) {
+    box.querySelector('#btn-undo-add')?.addEventListener('click', options.onUndo);
+  }
+  scanResultTimer = setTimeout(
+    () => {
+      box.innerHTML = '';
+      scanResultTimer = null;
+    },
+    options.onUndo ? 10000 : 4000
+  );
 }
 
 export function setStatus(msg, error = false) {

@@ -25,13 +25,10 @@ A lightweight, offline-first Progressive Web App (PWA) for scanning physical **R
 
 ## Features
 
-- **Continuous visual card scanner** — Hold a Riftbound card upright inside the `63:88` viewfinder and it matches continuously against precomputed perceptual fingerprints for all **1,407** official cards. There is no per-card scan tap and no camera OCR; **Rescan** just refreshes the loop.
-- **Might & Power verification** — Each portrait card also stores tiny grayscale patches of its printed **Might** (top-right) and **Power** (top-left) corners. After the visual pass, the scanner re-scores the top 24 candidates against those patches with a small shift search, so a close runner-up with the printed stats beats a visually similar wrong card. Stats only change the order; they never add confidence on their own.
-- **Explicit propositions, never auto-add** — When the best match reaches 50% confidence, up to five cards are offered: one emphasized primary plus a compact row of alternatives. Each chip shows the card's **Might (M)** and **Power (P)**. Tap a chip to add it; the scan panel stays open.
-- **Stable, non-jumping list** — The list only changes when a challenger beats the current primary by 5% and holds that lead for ~1.5 s (3 ticks), with both at or above 50%. While the raw match is still moving, the current list stays visible with a subtle "Hold steady — scanning" hint. If no confident candidate persists for ~3 s, the list clears.
-- **No instant return after an action** — After tapping a card or choosing **None of these**, the row hides and blocks the previous list until a _different_ card becomes the confident best (and stabilizes the same way). This keeps a wrong or duplicate list from immediately reappearing.
-- **Color-coded domain filter** — Domain chips above the viewfinder (default **All**, persisted in localStorage) use color instead of names: Calm green, Fury red, Body orange, Chaos purple, Mind blue, Order yellow, Colorless slate. An explicit non-Colorless domain filters strictly; All uses a soft auto-classification boost/penalty so a wrong guess can't lock the correct card out; explicit Colorless is non-strict with no hard filter. Changing domain resets the sticky list and shows the new domain's candidates immediately.
-- **Blur & lighting tolerant** — Works offline even with soft phone focus, uneven lighting, or off-center framing (up to 10%, including diagonal and half-step shifts) using a combined **256-bit dHash**, brightness-normalized **4×4 RGB color grid**, and **8×8 grayscale NCC** re-ranking.
+- **Capture, confirm, add** — Pick the card's **Domain** once (named color chips, remembered in localStorage), fit the whole card inside the `63:88` viewfinder, and tap **Scan card**. Each tap freezes a captured frame so suggestions never move while you decide; **Retake** returns to the live camera.
+- **Facts first, visuals second** — The review panel shows **Power** (top-left number) and **Might** (top-right) as explicit chips, auto-read from the capture against domain exemplars and left unset when the read is weak or ambiguous. Every chip stays editable, **Any** is a wildcard, and **–** matches cards with no printed number. Suggestions contain only cards in that confirmed fact bucket (unknown-domain cards stay reachable); visual similarity only orders the bucket.
+- **Explicit add with Undo** — Nothing is auto-added. Tap a suggestion to add one copy; the domain persists for the next card while Power/Might reset for the next capture, and an **Undo** action removes the copy if you tapped the wrong card.
+- **Blur & lighting tolerant** — Works offline even with soft phone focus, uneven lighting, or off-center framing (up to 10%, including diagonal and half-step shifts) using a combined **256-bit dHash**, brightness-normalized **4×4 RGB color grid**, and **8×8 grayscale NCC** re-ranking within the fact bucket.
 - **Camera resilience** — Requests continuous autofocus, supports tap-to-focus, and automatically restarts the camera stream after locking your phone screen.
 - **Manual entry fallback** — Add cards by set code and number (e.g. `OGN 30` or `OGN-030/298`).
 - **Local collection management** — Stored privately in your browser's IndexedDB with copy counts (`x1`, `x2`, …) and one-tap removal of a copy.
@@ -40,31 +37,31 @@ A lightweight, offline-first Progressive Web App (PWA) for scanning physical **R
 - **Constructed legality** — Enforces 1v1 Constructed rules live: 1 Legend, exactly 40 main cards (Chosen Champion included and counting toward the 3-copy name limit), max 3 copies per card name, domain identity, max 3 Signature cards matching the Legend's champion, Unique max 1, the banned list in `public/data/banned.json`, exactly 12 runes in the Legend's domains, and 3 battlefields with different names. Illegal edits are blocked with a reason, and rule violations are listed in the editor.
 - **Explicit Save & live missing list** — New decks stay in memory until you tap **Save**; saved decks store content only, while legality and ownership are computed live against your collection. Saves are disabled when clean, unsaved edits show an indicator and prompt before leaving, and drafts can be saved badged **Incomplete** or **Illegal** (only legal decks show **Legal ✓**). Each row shows `Owned x/y · Missing n`, and the **Missing** tab aggregates every section with totals and a copyable shopping list.
 - **Legacy deck migration** — Existing IndexedDB decks load into the new shape automatically, merging alternate printings by name and inferring the Chosen Champion; decks without one prompt you to choose a Champion when opened.
-- **Offline-ready PWA** — Small app assets (≈68 kB JS / ≈20 kB CSS, ≈26 kB gzipped combined) with Workbox precaching for instant reloads and offline use.
+- **Offline-ready PWA** — Small app assets (≈76 kB JS / ≈22 kB CSS, ≈27 kB gzipped combined) with Workbox precaching for instant reloads and offline use.
 
 ---
 
 ## How the Scanner Works
 
-Instead of slow, fragile browser OCR, every card in `public/data/cards.json` is pre-hashed once at build time (`scripts/build-card-hashes.mjs`) into `public/data/card-hashes.json` (≈772 KB):
+Instead of slow, fragile browser OCR, every card in `public/data/cards.json` is pre-hashed once at build time (`scripts/build-card-hashes.mjs`) into `public/data/card-hashes.json` (≈827 KB, format version 3):
 
 1. Crops 4% off each edge to ignore rounded outer-border jitter.
 2. Computes a **256-bit dHash** (`17×16` grayscale horizontal gradient bits).
 3. Computes a **4×4 average RGB color grid** (brightness-normalized at match time).
-4. Computes an **8×8 grayscale vector** for fast **Normalized Cross-Correlation (NCC)** re-ranking of the top 60 candidates.
-5. Stores two small 4-bit grayscale patches of the printed **Might** corner (`24×12`) and **Power** pips (`8×20`). Landscape battlefields have no stat patches and match on visuals only.
+4. Computes an **8×8 grayscale vector** for fast **Normalized Cross-Correlation (NCC)** re-ranking inside the fact bucket.
+5. Stores two small 4-bit feature patches for portrait cards: the printed **Might** corner (`24×12`, gradient magnitude) and **Power** corner (`16×16`, high-pass filtered). Landscape battlefields have no stat patches and match on visuals only.
 
-On your phone, each scan tick captures up to 51 crops (3 scales × 17 framing offsets: center, full-step ±10%, and half-step ±5%, along axes and diagonals) of the viewfinder, matches them in plain JavaScript against all 1,407 cards, and keeps the best result. Ticks run every 500 ms. The winning crop is then checked against the Might/Power patches of the top 24 visual candidates: the candidate whose stat patches fit the frame best keeps its confidence, and weaker fits are pulled down by at most 0.35, so stats break near-ties without rescuing a weak visual match. A padded capture with a small shift search tolerates slight framing error.
+On your phone, tapping **Scan card** captures the viewfinder once and tries up to 51 crops (3 scales × 17 framing offsets: center, full-step ±10%, and half-step ±5%, along axes and diagonals), matching them in plain JavaScript against all 1,407 cards to find the best-aligned frame. That winning crop is used to sample padded Power and Might regions, which are compared with exemplar patches from the chosen domain; stat-less cards contribute "no number" exemplars so icons are not misread as digits. A read is accepted only when its best match is strong and clearly ahead of the runner-up, otherwise the chip stays on **Any** for you to set.
 
-### Continuous propositions & stability
+### Facts & frozen-frame review
 
-The scanner shows candidates instead of guessing:
+The scanner shows suggestions instead of guessing:
 
-- At ≥ 0.50 best confidence, the top 5 cards become proposition chips (primary first, with M/P stats).
-- The list only changes when a challenger outranks the current primary by ≥ 0.05 and persists for 3 ticks (~1.5 s), with both at ≥ 0.50. Smaller or fleeting changes leave the frozen list in place with a "Hold steady — scanning" hint.
-- If no confident candidate persists for ~3 s, the list clears.
-- Tapping a chip adds that card and blocks the whole previous list until a different card becomes the confident best (then it must stabilize the same way). **None of these** blocks the current list. This prevents the same wrong candidates from immediately returning.
-- Changing domain resets the sticky state and immediately shows the new domain's candidates.
+- **Domain is explicit** — choose one of the seven named, color-coded domains before scanning. It is required and remembered across sessions.
+- **Freeze once** — reviewing uses the captured frame, not a moving loop. **Retake** returns to live camera; nothing changes under your thumb.
+- **Editable fact chips** — **Power** and **Might** chips show the auto-read values (or **Any** when unset/ambiguous). Tap any value, **Any** (wildcard), or **–** (no printed number) to re-bucket immediately.
+- **Fact bucket, visual order** — suggestions list every card matching Domain/Power/Might (cards without domain metadata match every domain), best visual match first, marked **Best match**.
+- **Explicit add + Undo** — tap one suggestion to add a single copy. The domain persists for the next card, Power/Might reset for the next capture, and **Undo** removes a mistaken add.
 
 ---
 
@@ -146,7 +143,7 @@ npm run benchmark-match
 │   ├── data/
 │   │   ├── cards.json            # 1,407 official Riftbound cards
 │   │   ├── banned.json           # 1v1 Constructed banned cards & battlefields
-│   │   └── card-hashes.json      # Visual fingerprints + Might/Power patches (≈772 KB)
+│   │   └── card-hashes.json      # Visual fingerprints + Might/Power feature patches (≈827 KB)
 │   └── manifest.json             # PWA manifest
 ├── scripts/
 │   ├── fetch-cards.mjs           # Card database scraper/updater
@@ -161,7 +158,7 @@ npm run benchmark-match
 │   ├── autobuild.js              # Collection-driven owned-first deck suggestions & Legend ranking
 │   ├── ui.js                     # Collection, deck builder, editor and scan-result rendering
 │   └── style.css                 # Mobile-first dark theme
-├── tests/                        # Vitest suites: deck engine, autobuild, UI, app flow
+├── tests/                        # Vitest suites: deck engine, autobuild, UI, app flow, scanner
 ├── docs/                         # Screenshots and social preview image
 └── .github/                      # CI workflow, issue forms, PR template, Dependabot, CODEOWNERS
 ```

@@ -1,6 +1,7 @@
 import {
   openCollectionDB,
   addCardToCollection,
+  removeCardFromCollection,
   getCollection,
   getDecks,
   saveDeck,
@@ -10,10 +11,14 @@ import { loadCardDB, findCardByOcr, parseOcr } from './cards.js';
 import {
   loadCardHashes,
   computeFrameDescriptor,
-  matchCardFrame,
-  classifyDomain,
+  bestVisualMatch,
+  filterCardsByFacts,
+  rankCardsWithinFacts,
+  getCardDomains,
   computeStatProbe,
-  rerankWithStats
+  readFactsFromProbe,
+  DOMAINS as CARD_DOMAINS,
+  FACT_NONE
 } from './matcher.js';
 import {
   exportDeckText,
@@ -70,13 +75,17 @@ let videoStream = null;
 let videoTrack = null;
 let torchSupported = false;
 let torchEnabled = localStorage.getItem('riftbound-torch') !== 'false';
-let autoScanLoopActive = false;
-let autoScanTimer = null;
 let scanBusy = false;
+let acceptingCard = false;
 let currentTab = 'scan';
 
-// Scan state — nothing is added without an explicit proposition tap
-const DOMAINS = ['All', 'Calm', 'Fury', 'Body', 'Chaos', 'Mind', 'Order', 'Colorless'];
+// Scan workflow: live viewfinder -> frozen frame review -> explicit add.
+// Suggestions always come from confirmed Domain / Power / Might facts; visual
+// similarity only orders the cards inside that fact bucket.
+let scanState = 'live'; // 'live' | 'review'
+let reviewState = null;
+let lastAddedCard = null;
+
 const DOMAIN_STORAGE_KEY = 'riftbound-domain';
 const storedDomain = (() => {
   try {
@@ -85,58 +94,47 @@ const storedDomain = (() => {
     return null;
   }
 })();
-let userDomain = DOMAINS.includes(storedDomain) && storedDomain !== 'All' ? storedDomain : 'All';
-
-let acceptingCard = false;
-let lastStatusMsg = '';
-
-function setStatusGuarded(msg, error = false) {
-  if (msg === lastStatusMsg && !error) return;
-  lastStatusMsg = msg;
-  setStatus(msg, error);
-}
-
-let lastPropositionKey = '';
-let currentBestCard = null;
-let currentBestConfidence = 0;
-let currentBestMargin = 1;
-
-// Sticky proposition state: the displayed list only changes when a challenger
-// clearly wins and persists; after a tap/dismiss it stays hidden until a
-// different card (outside the current list) is stable.
-let displayItems = [];
-let pendingPrimaryId = null;
-let pendingTicks = 0;
-let blockedCardIds = new Set();
-let blockedStatusMsg = 'Hold still — scan the next card';
-let hintVisible = false;
-let lowConfidenceSince = 0;
-let requireDwellAfterBlock = false;
-
-const SCAN_INTERVAL_MS = 500;
-
-// Propositions appear as soon as the best match clears this floor
-const PROPOSITION_CONFIDENCE = 0.5;
-const STABLE_TICKS = 3; // ~1.5s at the 500ms scan rate
-const CHALLENGE_MARGIN = 0.05; // challenger must beat the primary by this
-const CHURN_MS = 3000; // clear a frozen list that keeps flipping
-
-// Domain pre-filter: if domain classification margin is below this, search all cards
-const DOMAIN_MARGIN_THRESHOLD = 0.15;
+let userDomain = CARD_DOMAINS.includes(storedDomain) ? storedDomain : null;
 
 const FRAME_W = 68;
 const FRAME_H = 96;
+const SCAN_SCALES = [0.9, 1.0, 1.1];
+// Full-step offsets (±0.1) plus half steps (±0.05) on axes and diagonals,
+// so off-center and diagonally shifted cards still land inside a crop.
+const SCAN_OFFSETS = [
+  [0, 0],
+  [0, -0.1],
+  [0, 0.1],
+  [-0.1, 0],
+  [0.1, 0],
+  [-0.1, -0.1],
+  [-0.1, 0.1],
+  [0.1, -0.1],
+  [0.1, 0.1],
+  [0, -0.05],
+  [0, 0.05],
+  [-0.05, 0],
+  [0.05, 0],
+  [-0.05, -0.05],
+  [-0.05, 0.05],
+  [0.05, -0.05],
+  [0.05, 0.05]
+];
 
 const video = document.getElementById('scanner-video');
 const canvas = document.getElementById('scanner-canvas');
 const viewfinder = document.getElementById('viewfinder');
 const cardFrame = document.getElementById('card-frame');
-const propositionsEl = document.getElementById('propositions');
-const propositionsRow = document.getElementById('propositions-row');
-const propositionsHintEl = document.getElementById('propositions-hint');
-const propsNoneBtn = document.getElementById('btn-props-none');
+const reviewOverlay = document.getElementById('review-overlay');
+const reviewCanvas = document.getElementById('review-canvas');
+const reviewPanel = document.getElementById('review-panel');
+const powerChipsEl = document.getElementById('power-chips');
+const mightChipsEl = document.getElementById('might-chips');
+const suggestionListEl = document.getElementById('suggestion-list');
+const suggestionsCountEl = document.getElementById('suggestions-count');
 const domainPillsEl = document.getElementById('domain-pills');
 const torchBtn = document.getElementById('btn-torch');
+const scanBtn = document.getElementById('btn-scan');
 const manualBtn = document.getElementById('btn-manual');
 const manualDialog = document.getElementById('manual-dialog');
 const manualInput = document.getElementById('manual-input');
@@ -198,13 +196,9 @@ function showTab(tabId) {
   });
   if (tabId === 'collection') {
     pendingBuildReturn = false;
-    pauseAutoScanLoop();
-    resetStickyState();
     setTorch(false, false);
     renderCollection(collection, cardDB);
   } else if (tabId === 'decks') {
-    pauseAutoScanLoop();
-    resetStickyState();
     setTorch(false, false);
     if (activeDeck) renderActiveDeckEditor();
     else if (pendingBuildReturn) {
@@ -215,7 +209,7 @@ function showTab(tabId) {
     } else showDecksListView();
   } else if (tabId === 'scan') {
     if (torchEnabled && torchSupported) setTorch(true, false);
-    startAutoScanLoop();
+    resumeScannerIfNeeded();
   }
 }
 
@@ -226,121 +220,260 @@ navButtons.forEach(b => {
   });
 });
 
-// --- Continuous propositions (explicit tap to add; no auto-add) ---
+// --- Scan status & controls ---
 
-function updateHint(show) {
-  if (!propositionsHintEl) return;
-  if (show === hintVisible) return;
-  hintVisible = show;
-  propositionsHintEl.classList.toggle('hidden', !show);
-}
-
-function cardStatText(card) {
-  const parts = [];
-  if (card.might != null) parts.push(`M${card.might}`);
-  if (card.power != null) parts.push(`P${card.power}`);
-  return parts.join(' · ');
-}
-
-function clearOverlay() {
-  if (propositionsEl) propositionsEl.classList.add('hidden');
-  if (propositionsRow) propositionsRow.innerHTML = '';
-  lastPropositionKey = '';
-  displayItems = [];
-  pendingPrimaryId = null;
-  pendingTicks = 0;
-  updateHint(false);
-}
-
-function hidePropositions() {
-  if (!propositionsEl) return;
-  if (propositionsEl.classList.contains('hidden')) {
-    updateHint(false);
+function refreshScanStatus() {
+  if (scanState === 'review' && reviewState) {
+    const power =
+      reviewState.power === null
+        ? 'Any Power'
+        : reviewState.power === FACT_NONE
+          ? 'Power –'
+          : `Power ${reviewState.power}`;
+    const might =
+      reviewState.might === null
+        ? 'Any Might'
+        : reviewState.might === FACT_NONE
+          ? 'Might –'
+          : `Might ${reviewState.might}`;
+    setStatus(`Tap the right card — ${reviewState.domain} · ${power} · ${might}`);
     return;
   }
-  lastPropositionKey = '';
-  propositionsEl.classList.add('hidden');
-  if (propositionsRow) propositionsRow.innerHTML = '';
-  updateHint(false);
-}
-
-function resetStickyState() {
-  clearOverlay();
-  blockedCardIds.clear();
-  lowConfidenceSince = 0;
-  requireDwellAfterBlock = false;
-}
-
-function startBlockedState(ids) {
-  for (const id of ids) if (id) blockedCardIds.add(id);
-  clearOverlay();
-  lowConfidenceSince = 0;
-  requireDwellAfterBlock = false;
-}
-
-// Render the stable list. items[0] is the primary (emphasized, "Tap to add").
-// The list is only re-rendered when its membership/order changes.
-function renderPropositions(items, margin) {
-  if (!propositionsEl || !propositionsRow || !items?.length) return;
-  const key = items.map(c => c.card.id).join('|');
-  const visible = !propositionsEl.classList.contains('hidden');
-  if (key === lastPropositionKey && visible) {
-    displayItems = items;
+  if (!userDomain) {
+    setStatus('Pick a domain to start scanning');
     return;
   }
-  lastPropositionKey = key;
-  displayItems = items;
-  propositionsRow.innerHTML = '';
+  if (isStreamAlive()) {
+    setStatus('Fit the whole card and tap Scan card');
+    return;
+  }
+  setStatus('Camera unavailable — use manual entry', true);
+}
+
+function updateScanControls() {
+  const reviewing = scanState === 'review';
+  viewfinder?.classList.toggle('reviewing', reviewing);
+  reviewOverlay?.classList.toggle('hidden', !reviewing);
+  reviewPanel?.classList.toggle('hidden', !reviewing);
+  if (scanBtn) {
+    scanBtn.classList.toggle('hidden', reviewing);
+    scanBtn.disabled = scanBusy || !userDomain;
+    scanBtn.textContent = scanBusy ? 'Scanning…' : 'Scan card';
+  }
+  if (rescanBtn) rescanBtn.classList.toggle('hidden', !reviewing);
+}
+
+function updateDomainPills() {
+  if (!domainPillsEl) return;
+  domainPillsEl.querySelectorAll('.pill').forEach(pill => {
+    const active = pill.dataset.domain === userDomain;
+    pill.classList.toggle('active', active);
+    pill.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+
+// --- Fact chips (Power / Might) ---
+
+function getFactValues() {
+  let max = 12;
+  if (cardDB?.cards) {
+    for (const c of cardDB.cards) {
+      if (c.energy != null && c.energy > max) max = c.energy;
+      if (c.might != null && c.might > max) max = c.might;
+    }
+  }
+  return Array.from({ length: max + 1 }, (_, i) => i);
+}
+
+function buildFactChips() {
+  const values = getFactValues();
+  const build = (container, fact) => {
+    if (!container) return;
+    container.innerHTML = '';
+    const items = [
+      { value: null, label: 'Any', aria: 'Any' },
+      ...values.map(v => ({ value: v, label: String(v), aria: String(v) })),
+      { value: FACT_NONE, label: '–', aria: 'None' }
+    ];
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fact-chip';
+      btn.dataset.value = item.value === null ? 'any' : String(item.value);
+      btn.textContent = item.label;
+      btn.setAttribute('aria-label', `${fact === 'power' ? 'Power' : 'Might'} ${item.aria}`);
+      btn.setAttribute('aria-pressed', 'false');
+      btn.addEventListener('click', () => {
+        if (!reviewState) return;
+        reviewState[fact] = item.value;
+        renderFactChips();
+        updateReviewSuggestions();
+        refreshScanStatus();
+      });
+      container.appendChild(btn);
+    }
+  };
+  build(powerChipsEl, 'power');
+  build(mightChipsEl, 'might');
+}
+
+function renderFactChips() {
+  if (!reviewState) return;
+  const mark = (container, value) => {
+    if (!container) return;
+    const key = value === null || value === undefined ? 'any' : String(value);
+    container.querySelectorAll('.fact-chip').forEach(btn => {
+      const active = btn.dataset.value === key;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  };
+  mark(powerChipsEl, reviewState.power);
+  mark(mightChipsEl, reviewState.might);
+}
+
+// --- Frozen-frame suggestions ---
+
+function drawReviewFrame() {
+  if (!reviewState?.snapshot || !reviewCanvas) return;
+  const ctx = reviewCanvas.getContext('2d');
+  if (!ctx) return;
+  const W = 360;
+  const H = 480;
+  reviewCanvas.width = W;
+  reviewCanvas.height = H;
+  const src = reviewState.snapshot;
+  const sw = src.width;
+  const sh = src.height;
+  const targetAspect = W / H;
+  const srcAspect = sw / sh;
+  let sx = 0;
+  let sy = 0;
+  let cw = sw;
+  let ch = sh;
+  if (srcAspect > targetAspect) {
+    cw = sh * targetAspect;
+    sx = (sw - cw) / 2;
+  } else {
+    ch = sw / targetAspect;
+    sy = (sh - ch) / 2;
+  }
+  ctx.drawImage(src, sx, sy, cw, ch, 0, 0, W, H);
+}
+
+function suggestionFactLine(card) {
+  const parts = [card.type];
+  const domains = getCardDomains(card);
+  if (domains.length) parts.push(domains.join('/'));
+  parts.push(card.energy != null ? `Power ${card.energy}` : 'Power –');
+  parts.push(card.might != null ? `Might ${card.might}` : 'Might –');
+  return parts.filter(Boolean).join(' · ');
+}
+
+function renderSuggestions(items) {
+  if (!suggestionListEl) return;
+  suggestionListEl.innerHTML = '';
+  if (!items.length) {
+    suggestionListEl.innerHTML =
+      '<p class="suggestion-empty">No cards match these facts — adjust Power, Might or Domain.</p>';
+    return;
+  }
   items.forEach((item, index) => {
     const c = item.card;
-    const isPrimary = index === 0;
+    const isBest = index === 0;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'candidate-btn proposition-btn' + (isPrimary ? ' proposition-primary' : '');
-    btn.title = `${Math.round(item.confidence * 100)}% match`;
-    const stats = cardStatText(c);
+    btn.className = 'suggestion-card' + (isBest ? ' best' : '');
+    btn.dataset.cardId = c.id;
+    btn.title = `${Math.round(item.confidence * 100)}% visual match`;
     btn.innerHTML = `
-      <img src="${escapeHtml(c.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(c.name)}" />
-      <span class="candidate-name">${escapeHtml(c.name)}</span>
-      <span class="candidate-meta">${escapeHtml(c.set.toUpperCase())} · ${escapeHtml(c.number)}</span>
-      ${stats ? `<span class="candidate-stats">${escapeHtml(stats)}</span>` : ''}
-      ${isPrimary ? '<span class="proposition-add">Tap to add</span>' : ''}
+      <img src="${escapeHtml(c.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="" loading="lazy" />
+      <span class="suggestion-info">
+        <span class="suggestion-name">${escapeHtml(c.name)}</span>
+        <span class="suggestion-meta">${escapeHtml(c.set.toUpperCase())} ${escapeHtml(c.number)}</span>
+        <span class="suggestion-facts">${escapeHtml(suggestionFactLine(c))}</span>
+      </span>
+      <span class="suggestion-right">
+        ${isBest ? '<span class="suggestion-best-tag">Best match</span>' : ''}
+        <span class="suggestion-match">${Math.round(item.confidence * 100)}%</span>
+      </span>
     `;
-    btn.addEventListener('click', e => {
-      e.stopPropagation();
+    btn.addEventListener('click', () => {
       if (acceptingCard) return;
-      acceptingCard = true;
-      const listIds = displayItems.map(i => i.card.id);
-      logScanEvent('proposition-tap', c, item.confidence, margin);
-      acceptCard(c)
-        .then(() => {
-          // Hide and require a different card (outside this list) to become
-          // stable — only after the add actually succeeded.
-          blockedStatusMsg = `Added ${c.name} — scan the next card`;
-          startBlockedState(listIds);
-          setStatusGuarded(blockedStatusMsg);
-        })
-        .catch(err => {
-          console.error('Could not add card:', err);
-          setStatus('Could not add that card', true);
-        })
-        .finally(() => {
-          acceptingCard = false;
-        });
+      addSuggestedCard(c);
     });
-    propositionsRow.appendChild(btn);
+    suggestionListEl.appendChild(btn);
   });
-  propositionsEl.classList.remove('hidden');
-  updateHint(false);
 }
 
-async function acceptCard(card) {
-  await addCardToCollection(collection, card);
-  showScanResult(card, `Added: ${card.name}`);
-  setStatus(`Added ${card.name} — next card`);
-  cardFrame.classList.add('matched');
-  setTimeout(() => cardFrame.classList.remove('matched'), 850);
-  renderCollection(collection, cardDB);
+function updateReviewSuggestions() {
+  if (!reviewState || !cardDB || !hashDB) return;
+  const facts = {
+    domain: reviewState.domain,
+    power: reviewState.power,
+    might: reviewState.might
+  };
+  const bucket = filterCardsByFacts(cardDB.cards, facts);
+  const ranked = rankCardsWithinFacts(hashDB, reviewState.descriptor, bucket);
+  reviewState.suggestions = ranked;
+  if (suggestionsCountEl) {
+    suggestionsCountEl.textContent = ranked.length === 1 ? '1 card' : `${ranked.length} cards`;
+  }
+  renderSuggestions(ranked);
+}
+
+async function addSuggestedCard(card) {
+  if (acceptingCard || !card) return;
+  acceptingCard = true;
+  try {
+    await addCardToCollection(collection, card);
+    lastAddedCard = card;
+    renderCollection(collection, cardDB);
+    showScanResult(card, 'Added to collection', { onUndo: undoLastAdd });
+    cardFrame?.classList.add('matched');
+    setTimeout(() => cardFrame?.classList.remove('matched'), 850);
+    returnToLive();
+    setStatus(`Added ${card.name} — scan the next card`);
+  } catch (e) {
+    console.error('Could not add card:', e);
+    setStatus('Could not add that card', true);
+  } finally {
+    acceptingCard = false;
+  }
+}
+
+async function undoLastAdd() {
+  const card = lastAddedCard;
+  if (!card) return;
+  lastAddedCard = null;
+  try {
+    await removeCardFromCollection(collection, card.id);
+    renderCollection(collection, cardDB);
+    const box = document.getElementById('last-scan');
+    if (box) box.innerHTML = '';
+    setStatus(`Removed one ${card.name}`);
+  } catch (e) {
+    console.error('Could not undo add:', e);
+    lastAddedCard = card;
+    setStatus('Could not undo that add', true);
+  }
+}
+
+function returnToLive() {
+  scanState = 'live';
+  reviewState = null;
+  if (reviewPanel) reviewPanel.classList.add('hidden');
+  if (suggestionListEl) suggestionListEl.innerHTML = '';
+  updateScanControls();
+  if (currentTab === 'scan' && !document.hidden) {
+    if (!isStreamAlive()) {
+      setStatus('Restarting camera…');
+      startCamera().catch(() => {});
+    } else {
+      if (video.paused) video.play().catch(() => {});
+      refreshScanStatus();
+    }
+  }
 }
 
 // --- Camera ---
@@ -405,6 +538,7 @@ async function configureCameraTrack(track) {
 }
 
 async function triggerRefocus(e) {
+  if (scanState === 'review') return;
   if (!videoTrack || !videoTrack.getCapabilities || !videoTrack.applyConstraints) return;
   try {
     const caps = videoTrack.getCapabilities();
@@ -424,18 +558,19 @@ async function triggerRefocus(e) {
     if (Object.keys(advanced).length) {
       await videoTrack.applyConstraints({ advanced: [advanced] });
       setStatus('Focusing…');
-      if (advanced.focusMode === 'single-shot' && caps.focusMode.includes('continuous')) {
-        setTimeout(() => {
+      setTimeout(() => {
+        if (advanced.focusMode === 'single-shot' && caps.focusMode.includes('continuous')) {
           videoTrack?.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
-        }, 1200);
-      }
+        }
+        if (!scanBusy && scanState === 'live') refreshScanStatus();
+      }, 1200);
     }
   } catch (err) {
     console.warn('Refocus failed:', err);
   }
 }
 
-viewfinder.addEventListener('click', triggerRefocus);
+viewfinder?.addEventListener('click', triggerRefocus);
 
 function isStreamAlive() {
   return Boolean(
@@ -445,25 +580,6 @@ function isStreamAlive() {
     videoTrack &&
     videoTrack.readyState === 'live'
   );
-}
-
-const TELEMETRY_KEY = 'riftbound-scan-telemetry';
-
-function logScanEvent(outcome, card, confidence, margin) {
-  try {
-    const raw = localStorage.getItem(TELEMETRY_KEY);
-    const events = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(events)) return;
-    events.push({
-      t: Date.now(),
-      outcome, // 'domain-switch' | 'proposition-tap' | 'proposition-dismiss'
-      card: card ? card.name : null,
-      confidence: confidence != null ? Math.round(confidence * 100) : null,
-      margin: margin != null ? Math.round(margin * 1000) / 1000 : null
-    });
-    if (events.length > 200) events.splice(0, events.length - 200);
-    localStorage.setItem(TELEMETRY_KEY, JSON.stringify(events));
-  } catch (_) {}
 }
 
 function cleanupCameraStream() {
@@ -487,7 +603,9 @@ async function startCamera() {
   }
   if (videoStream || scannerActive) cleanupCameraStream();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setStatus('Camera unavailable — use manual entry', true);
+    if (scanState === 'live' && !scanBusy) {
+      setStatus('Camera unavailable — use manual entry', true);
+    }
     return false;
   }
   try {
@@ -518,9 +636,7 @@ async function startCamera() {
         console.warn('Camera track ended — will restart on resume');
         cleanupCameraStream();
         if (!document.hidden && currentTab === 'scan') {
-          startCamera().then(ok => {
-            if (ok) startAutoScanLoop();
-          });
+          startCamera().catch(() => {});
         }
       });
     }
@@ -533,19 +649,22 @@ async function startCamera() {
     }
     await video.play().catch(() => {});
     await configureCameraTrack(videoTrack);
-    setStatus('Hold a card inside the frame');
+    if (!scanBusy && scanState === 'live') refreshScanStatus();
     return true;
   } catch (e) {
     console.error(e);
-    setStatus('Camera unavailable — use manual entry', true);
+    if (scanState === 'live' && !scanBusy) {
+      setStatus('Camera unavailable — use manual entry', true);
+    }
     return false;
   }
 }
 
 function stopCamera() {
-  pauseAutoScanLoop();
   cleanupCameraStream();
 }
+
+// --- Frame capture & fact-bucket ranking ---
 
 function getCardCropGeometry() {
   if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
@@ -590,25 +709,35 @@ function getTransformedCrop(geom, cropScale, offX, offY) {
   return { cx, cy, cw, ch };
 }
 
+function captureSnapshot() {
+  if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+  const snap = document.createElement('canvas');
+  snap.width = video.videoWidth;
+  snap.height = video.videoHeight;
+  const ctx = snap.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(video, 0, 0, snap.width, snap.height);
+  return snap;
+}
+
 // Crop strictly to .card-frame (with matching inset), accounting for object-fit: cover.
 // cropScale: distance tolerance (0.9/1.0/1.1 around the card-frame region).
 // offX/offY: off-center framing tolerance as a fraction of crop size (-0.1..0.1).
-function captureCardFrameRgba(cropScale = 1, offX = 0, offY = 0) {
-  const geom = getCardCropGeometry();
-  if (!geom) return null;
+function captureCardFrameRgba(source, geom, cropScale = 1, offX = 0, offY = 0) {
   const rect = getTransformedCrop(geom, cropScale, offX, offY);
   if (!rect) return null;
 
   canvas.width = FRAME_W;
   canvas.height = FRAME_H;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(video, rect.cx, rect.cy, rect.cw, rect.ch, 0, 0, FRAME_W, FRAME_H);
+  if (!ctx) return null;
+  ctx.drawImage(source, rect.cx, rect.cy, rect.cw, rect.ch, 0, 0, FRAME_W, FRAME_H);
   return ctx.getImageData(0, 0, FRAME_W, FRAME_H).data;
 }
 
-// Draw one inset-normalized box from the same crop transform that produced the
-// winning match, into a small RGBA patch for Might/Power verification.
-function captureNormalizedBox(geom, transform, box, outW, outH) {
+// Draw one inset-normalized box from a crop transform into a small RGBA patch
+// for reading the printed Power/Might numbers.
+function captureNormalizedBox(source, geom, transform, box, outW, outH) {
   const rect = getTransformedCrop(geom, transform.scale, transform.offX, transform.offY);
   if (!rect) return null;
   const bx = rect.cx + box.u0 * rect.cw;
@@ -625,15 +754,14 @@ function captureNormalizedBox(geom, transform, box, outW, outH) {
   canvas.width = outW;
   canvas.height = outH;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(video, x, y, sw, sh, 0, 0, outW, outH);
+  if (!ctx) return null;
+  ctx.drawImage(source, x, y, sw, sh, 0, 0, outW, outH);
   return { rgba: ctx.getImageData(0, 0, outW, outH).data, width: outW, height: outH };
 }
 
-function captureStatProbe(transform) {
+function captureStatProbe(source, geom, transform) {
   const stat = hashDB?.stat;
   if (!stat || !transform) return null;
-  const geom = getCardCropGeometry();
-  if (!geom) return null;
   const pad = stat.pad ?? 4;
   const paddedBox = (box, patchW, patchH) => {
     const padU = ((box.u1 - box.u0) * pad) / patchW;
@@ -641,6 +769,7 @@ function captureStatProbe(transform) {
     return { u0: box.u0 - padU, v0: box.v0 - padV, u1: box.u1 + padU, v1: box.v1 + padV };
   };
   const might = captureNormalizedBox(
+    source,
     geom,
     transform,
     paddedBox(stat.boxes.might, stat.mw, stat.mh),
@@ -648,6 +777,7 @@ function captureStatProbe(transform) {
     stat.mh + pad * 2
   );
   const power = captureNormalizedBox(
+    source,
     geom,
     transform,
     paddedBox(stat.boxes.power, stat.pw, stat.ph),
@@ -658,326 +788,142 @@ function captureStatProbe(transform) {
   return computeStatProbe(stat, { might, power });
 }
 
-// --- Auto-scan loop ---
-
-function updateScanningUI() {
-  cardFrame.classList.toggle(
-    'scanning',
-    autoScanLoopActive && currentTab === 'scan' && !manualDialog.open
-  );
+function findBestVisualCrop(snapshot, geom) {
+  let best = null;
+  for (const scale of SCAN_SCALES) {
+    for (const [offX, offY] of SCAN_OFFSETS) {
+      const rgba = captureCardFrameRgba(snapshot, geom, scale, offX, offY);
+      if (!rgba) continue;
+      const descriptor = computeFrameDescriptor(rgba, FRAME_W, FRAME_H);
+      const top = bestVisualMatch(hashDB, descriptor);
+      if (top && (!best || top.confidence > best.confidence)) {
+        best = { descriptor, transform: { scale, offX, offY }, confidence: top.confidence };
+        if (best.confidence >= 0.95) return best;
+      }
+    }
+  }
+  return best;
 }
 
-function scheduleNextAutoScan() {
-  if (autoScanTimer) clearTimeout(autoScanTimer);
-  if (!autoScanLoopActive || currentTab !== 'scan' || manualDialog.open || document.hidden) {
-    updateScanningUI();
+async function scanNow() {
+  if (scanBusy) return;
+  if (!userDomain) {
+    setStatus('Pick a domain to start scanning', true);
+    updateScanControls();
     return;
   }
-  autoScanTimer = setTimeout(autoScanTick, SCAN_INTERVAL_MS);
-}
-
-async function autoScanTick() {
-  if (!autoScanLoopActive || currentTab !== 'scan' || manualDialog.open || document.hidden) {
-    updateScanningUI();
+  if (!cardDB || !hashDB) {
+    setStatus('Card database still loading — try again in a moment.', true);
     return;
   }
-  if (scanBusy || !cardDB || !hashDB) {
-    scheduleNextAutoScan();
-    return;
-  }
-
   scanBusy = true;
+  updateScanControls();
+  setStatus('Scanning…');
   try {
     if (!isStreamAlive()) {
       const ok = await startCamera();
-      if (!ok) {
-        autoScanLoopActive = false;
-        updateScanningUI();
-        return;
-      }
+      if (!ok) return;
     }
-
-    // Domain source: an explicit chip choice is strict (the user owns that
-    // decision). With "All" we fall back to automatic classification as a soft
-    // prior so a wrong guess can never lock the correct card out of the search.
-    let scanDomain = null;
-    let strictDomain = false;
-    if (userDomain !== 'All') {
-      scanDomain = userDomain;
-      strictDomain = userDomain !== 'Colorless';
-    } else {
-      const classifyRgba = captureCardFrameRgba(1, 0, 0);
-      if (classifyRgba) {
-        const classifyDesc = computeFrameDescriptor(classifyRgba, FRAME_W, FRAME_H);
-        const { domain, margin } = classifyDomain(classifyDesc.c, hashDB.domainSignatures);
-        if (margin >= DOMAIN_MARGIN_THRESHOLD) scanDomain = domain;
-      }
+    if (video.paused) await video.play().catch(() => {});
+    if (!video.videoWidth || video.readyState < 2) {
+      await new Promise(resolve => {
+        const done = () => resolve();
+        video.addEventListener('loadeddata', done, { once: true });
+        setTimeout(done, 600);
+      });
     }
-
-    const scales = [0.9, 1.0, 1.1];
-    // Full-step offsets (±0.1) plus half steps (±0.05) on axes and diagonals,
-    // so off-center and diagonally shifted cards still land inside a crop.
-    const offsets = [
-      [0, 0],
-      [0, -0.1],
-      [0, 0.1],
-      [-0.1, 0],
-      [0.1, 0],
-      [-0.1, -0.1],
-      [-0.1, 0.1],
-      [0.1, -0.1],
-      [0.1, 0.1],
-      [0, -0.05],
-      [0, 0.05],
-      [-0.05, 0],
-      [0.05, 0],
-      [-0.05, -0.05],
-      [-0.05, 0.05],
-      [0.05, -0.05],
-      [0.05, 0.05]
-    ];
-    let bestMatch = null;
-    let bestTransform = null;
-    for (const scale of scales) {
-      for (const [ox, oy] of offsets) {
-        const rgba = captureCardFrameRgba(scale, ox, oy);
-        if (!rgba) continue;
-        const descriptor = computeFrameDescriptor(rgba, FRAME_W, FRAME_H);
-        const match = matchCardFrame(hashDB, descriptor, cardDB, scanDomain, strictDomain);
-        if (match && (!bestMatch || match.best.confidence > bestMatch.best.confidence)) {
-          bestMatch = match;
-          bestTransform = { scale, offX: ox, offY: oy };
-          // Confident enough — no need to keep searching crops/scales.
-          if (bestMatch.best.confidence >= 0.95) break;
-        }
-      }
-      if (bestMatch && bestMatch.best.confidence >= 0.95) break;
-    }
-
-    // Verify the printed Might/Power corners of the winning crop against the
-    // top candidates. Only relative stat differences re-rank; a blurry or
-    // occluded corner cannot invent confidence on its own.
-    if (bestMatch && bestTransform && hashDB.stat) {
-      const probe = captureStatProbe(bestTransform);
-      if (probe) bestMatch = rerankWithStats(bestMatch, probe);
-    }
-    const now = Date.now();
-
-    if (!bestMatch) {
-      if (displayItems.length) {
-        if (!lowConfidenceSince) lowConfidenceSince = now;
-        if (now - lowConfidenceSince > CHURN_MS) {
-          resetStickyState();
-          setStatusGuarded('Hold a card inside the frame');
-        } else {
-          updateHint(true);
-          setStatusGuarded('Hold steady — scanning');
-        }
-      } else {
-        hidePropositions();
-        setStatusGuarded('Hold a card inside the frame');
-      }
+    const snapshot = captureSnapshot();
+    const geom = getCardCropGeometry();
+    if (!snapshot || !geom) {
+      setStatus('Camera frame not ready — try again', true);
       return;
     }
-
-    const { best, second, topCandidates } = bestMatch;
-    const margin = second ? best.confidence - second.confidence : 1;
-    currentBestCard = best.card;
-    currentBestConfidence = best.confidence;
-    currentBestMargin = margin;
-
-    // After a tap or "None of these" the row stays hidden until a *different*
-    // card becomes the stable best. The whole previous list is blocked so the
-    // same scan can't reappear and invite a duplicate add. The block lasts
-    // while the blocked card is still the confident best.
-    const blockedActive = blockedCardIds.size > 0;
-    const bestBlocked = blockedCardIds.has(best.card.id);
-    if (blockedActive && bestBlocked && best.confidence >= PROPOSITION_CONFIDENCE) {
-      hidePropositions();
-      updateHint(true);
-      setStatusGuarded(blockedStatusMsg);
+    const best = findBestVisualCrop(snapshot, geom);
+    if (!best) {
+      setStatus('Could not read the frame — try again', true);
       return;
     }
-    if (blockedActive && (!bestBlocked || best.confidence < PROPOSITION_CONFIDENCE)) {
-      blockedCardIds.clear();
-      requireDwellAfterBlock = true;
-    }
-
-    const candidates = topCandidates.filter(c => !blockedCardIds.has(c.card.id));
-    const rawPrimaryId = candidates[0]?.card.id ?? null;
-    const displayedPrimaryId = displayItems[0]?.card.id ?? null;
-    const displayedPrimaryConfidence = displayItems[0]?.confidence ?? 0;
-    const isChallenger = displayedPrimaryId !== null && rawPrimaryId !== displayedPrimaryId;
-
-    if (best.confidence < PROPOSITION_CONFIDENCE) {
-      if (displayItems.length) {
-        if (!lowConfidenceSince) lowConfidenceSince = now;
-        if (now - lowConfidenceSince > CHURN_MS) {
-          resetStickyState();
-          setStatusGuarded('Hold a card inside the frame');
-        } else {
-          updateHint(true);
-          setStatusGuarded('Hold steady — scanning');
-        }
-      } else {
-        hidePropositions();
-        setStatusGuarded('Hold a card inside the frame');
-      }
-      return;
-    }
-    lowConfidenceSince = 0;
-
-    if (!isChallenger) {
-      pendingPrimaryId = null;
-      pendingTicks = 0;
-      if (displayItems.length === 0) {
-        if (requireDwellAfterBlock) {
-          pendingPrimaryId = rawPrimaryId;
-          pendingTicks = 1;
-          updateHint(true);
-          setStatusGuarded('Hold steady — scanning');
-          return;
-        }
-        renderPropositions(candidates.slice(0, 5), margin);
-        requireDwellAfterBlock = false;
-        setStatusGuarded(`${Math.round(best.confidence * 100)}% match — tap the right card`);
-      } else {
-        updateHint(false);
-        setStatusGuarded(`${Math.round(best.confidence * 100)}% match — tap the right card`);
-      }
-      return;
-    }
-
-    // A challenger is outranking the displayed primary. It must clear the
-    // confidence floor, beat the current primary by the margin, and hold that
-    // lead for several scans before the list is allowed to move.
-    const challengerMargin = best.confidence - displayedPrimaryConfidence;
-    const challengerQualifies =
-      best.confidence >= PROPOSITION_CONFIDENCE &&
-      displayedPrimaryConfidence >= PROPOSITION_CONFIDENCE &&
-      challengerMargin >= CHALLENGE_MARGIN;
-
-    if (challengerQualifies && pendingPrimaryId === rawPrimaryId) {
-      pendingTicks += 1;
-    } else {
-      pendingPrimaryId = rawPrimaryId;
-      pendingTicks = challengerQualifies ? 1 : 0;
-    }
-
-    if (pendingTicks >= STABLE_TICKS) {
-      renderPropositions(candidates.slice(0, 5), margin);
-      pendingPrimaryId = null;
-      pendingTicks = 0;
-      requireDwellAfterBlock = false;
-      setStatusGuarded(`${Math.round(best.confidence * 100)}% match — tap the right card`);
-    } else {
-      updateHint(true);
-      setStatusGuarded('Hold steady — scanning');
-    }
+    const probe = captureStatProbe(snapshot, geom, best.transform);
+    const domainCards = filterCardsByFacts(cardDB.cards, { domain: userDomain });
+    const domainEntries = domainCards
+      .map(c => hashDB.byId.get(c.id))
+      .filter(Boolean);
+    const read = probe
+      ? readFactsFromProbe(probe, domainEntries, cardDB)
+      : { power: null, might: null };
+    reviewState = {
+      snapshot,
+      geom,
+      descriptor: best.descriptor,
+      transform: best.transform,
+      probe,
+      domain: userDomain,
+      power: read.power ? read.power.value : null,
+      might: read.might ? read.might.value : null,
+      suggestions: []
+    };
+    scanState = 'review';
+    drawReviewFrame();
+    renderFactChips();
+    updateReviewSuggestions();
+    updateScanControls();
+    refreshScanStatus();
   } catch (e) {
-    console.error('Auto-scan error:', e);
-    setStatus('Scanner error — retrying…', true);
+    console.error('Scan error:', e);
+    setStatus('Scanner error — try again', true);
   } finally {
     scanBusy = false;
-    scheduleNextAutoScan();
+    updateScanControls();
   }
 }
 
-function startAutoScanLoop() {
-  if (currentTab !== 'scan') return;
-  autoScanLoopActive = true;
-  updateScanningUI();
-  scheduleNextAutoScan();
-}
+scanBtn?.addEventListener('click', () => {
+  scanNow();
+});
 
-function pauseAutoScanLoop() {
-  autoScanLoopActive = false;
-  if (autoScanTimer) {
-    clearTimeout(autoScanTimer);
-    autoScanTimer = null;
-  }
-  updateScanningUI();
-}
+rescanBtn?.addEventListener('click', () => {
+  returnToLive();
+});
 
 // --- Manual Entry ---
 
-manualBtn.addEventListener('click', () => {
-  pauseAutoScanLoop();
-  resetStickyState();
+manualBtn?.addEventListener('click', () => {
+  if (scanState === 'review') returnToLive();
   manualInput.value = '';
   manualError.classList.add('hidden');
   manualDialog.showModal();
 });
 manualCancel.addEventListener('click', () => manualDialog.close());
 
-rescanBtn?.addEventListener('click', () => {
-  pauseAutoScanLoop();
-  startAutoScanLoop();
-});
 manualDialog.addEventListener('close', () => {
-  if (currentTab === 'scan') startAutoScanLoop();
+  if (currentTab === 'scan' && !scanBusy) refreshScanStatus();
 });
 
-// --- Domain chips (explicit filter, persisted across sessions) ---
-
-function applyDomainPills() {
-  if (!domainPillsEl) return;
-  domainPillsEl.querySelectorAll('.pill').forEach(pill => {
-    const active = pill.dataset.domain === userDomain;
-    pill.classList.toggle('active', active);
-    pill.setAttribute('aria-pressed', active ? 'true' : 'false');
-  });
-}
-
-function triggerImmediateScan() {
-  if (autoScanTimer) {
-    clearTimeout(autoScanTimer);
-    autoScanTimer = null;
-  }
-  if (
-    autoScanLoopActive &&
-    currentTab === 'scan' &&
-    !scanBusy &&
-    !manualDialog.open &&
-    !document.hidden
-  ) {
-    autoScanTick();
-  } else {
-    scheduleNextAutoScan();
-  }
-}
+// --- Domain selector (explicit, required, persisted) ---
 
 domainPillsEl?.querySelectorAll('.pill').forEach(pill => {
   pill.addEventListener('click', () => {
     const domain = pill.dataset.domain;
-    if (!DOMAINS.includes(domain) || domain === userDomain) return;
+    if (!CARD_DOMAINS.includes(domain) || domain === userDomain) return;
     userDomain = domain;
     try {
       localStorage.setItem(DOMAIN_STORAGE_KEY, domain);
     } catch (_) {}
-    applyDomainPills();
-    logScanEvent('domain-switch', null, null, null);
-    resetStickyState();
-    triggerImmediateScan();
+    updateDomainPills();
+    updateScanControls();
+    if (scanState === 'review' && reviewState) {
+      reviewState.domain = domain;
+      updateReviewSuggestions();
+      refreshScanStatus();
+    } else {
+      refreshScanStatus();
+    }
   });
 });
 
-propsNoneBtn?.addEventListener('click', e => {
-  e.stopPropagation();
-  logScanEvent('proposition-dismiss', currentBestCard, currentBestConfidence, currentBestMargin);
-  const ids = displayItems.length
-    ? displayItems.map(i => i.card.id)
-    : [currentBestCard?.id].filter(Boolean);
-  if (ids.length) {
-    blockedStatusMsg = 'None of these — scan the next card';
-    startBlockedState(ids);
-  } else {
-    resetStickyState();
-  }
-  setStatus('None of these — scan the next card');
-});
-
-applyDomainPills();
+updateDomainPills();
+updateTorchUI();
+updateScanControls();
 
 manualAdd.addEventListener('click', async () => {
   if (!cardDB) {
@@ -1618,11 +1564,9 @@ async function init() {
   ]);
   await migrateStoredDecks();
   setRefs(cardDB, collection);
+  buildFactChips();
   setStatus(`Ready (${cardDB.cards.length} cards, ${collection.length} owned)`);
-  const ok = await startCamera();
-  if (ok && currentTab === 'scan') {
-    startAutoScanLoop();
-  }
+  await startCamera();
 }
 
 init();
@@ -1632,15 +1576,14 @@ async function resumeScannerIfNeeded() {
   if (!isStreamAlive()) {
     setStatus('Restarting camera…');
     await startCamera();
-  } else if (video.paused) {
-    await video.play().catch(() => {});
+  } else {
+    if (video.paused) await video.play().catch(() => {});
+    if (scanState === 'live' && !scanBusy) refreshScanStatus();
   }
-  startAutoScanLoop();
 }
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    pauseAutoScanLoop();
     setTorch(false, false);
   } else {
     resumeScannerIfNeeded();

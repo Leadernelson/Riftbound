@@ -92,7 +92,7 @@ function grayWorldNormalize(rgba, width, height) {
 // dominate the descriptor with near-white reflections.
 function clampGlare(bytes, threshold = 245) {
   const out = new Uint8Array(bytes);
-  for (let i = 0; i < bytes.length; i++) {
+  for (let i = 0; i < out.length; i++) {
     if (out[i] > threshold) out[i] = threshold;
   }
   return out;
@@ -106,16 +106,25 @@ function popcount32(x) {
   return (x * 0x01010101) >>> 24;
 }
 
-// Printed Might (top-right shield) and Power (top-left pips) sit in fixed card
-// corners. Small grayscale patches of those regions are precomputed per card
-// and re-checked against the camera frame to separate visually close matches.
+// Printed Might (top-right) and Power (top-left cost number; stored as
+// `energy` in cards.json) sit in fixed card corners. Small feature patches of
+// those corners are precomputed per card so the scanner can read the card's
+// facts and group cards by them. "Power" here is the big number a player reads
+// top-left, not the smaller power-pip cost.
 export const STAT_BOXES = {
+  // Top-right number slot (excludes the faction icon on the left).
   might: { u0: 0.73, v0: 0, u1: 1, v1: 0.12 },
-  power: { u0: 0, v0: 0.1, u1: 0.095, v1: 0.285 }
+  // Tight crop around the top-left cost number so orb art doesn't dominate.
+  power: { u0: 0.018, v0: 0.008, u1: 0.12, v1: 0.087 }
 };
-export const STAT_PATCH = { mw: 24, mh: 12, pw: 8, ph: 20, pad: 4 };
-// Max confidence shift from stat verification (relative to the best stat match)
-const STAT_WEIGHT = 0.35;
+export const STAT_PATCH = { mw: 24, mh: 12, pw: 16, ph: 16, pad: 4 };
+// Power uses a high-pass filter to suppress the orb background; Might uses
+// gradient magnitude to suppress the banner and focus on glyph edges.
+export const STAT_FEATURES = { might: 'gradient', power: 'highpass', hpRadius: 2 };
+// An auto-read value is only trusted when its best exemplar match is strong
+// and clearly ahead of the runner-up value; otherwise the player picks it.
+export const STAT_READ_MIN = 0.66;
+export const STAT_READ_MARGIN = 0.045;
 
 function statGrayFromRgba(rgba, width, height) {
   const gray = new Float32Array(width * height);
@@ -126,13 +135,76 @@ function statGrayFromRgba(rgba, width, height) {
   return gray;
 }
 
-// Contrast-stretch a grayscale patch and pack it as 4-bit values (base64).
-export function packStatPatch(rgba, width, height) {
-  const stretched = contrastStretch(statGrayFromRgba(rgba, width, height));
-  const count = width * height;
-  const bytes = new Uint8Array((count + 1) >> 1);
-  for (let i = 0; i < count; i++) {
-    const q = Math.max(0, Math.min(15, Math.round((stretched[i] / 255) * 15)));
+function boxBlur(gray, width, height, radius) {
+  const tmp = new Float32Array(width * height);
+  const out = new Float32Array(width * height);
+  const count = radius * 2 + 1;
+  for (let y = 0; y < height; y++) {
+    let sum = 0;
+    for (let x = -radius; x <= radius; x++) {
+      sum += gray[y * width + Math.min(width - 1, Math.max(0, x))];
+    }
+    for (let x = 0; x < width; x++) {
+      tmp[y * width + x] = sum / count;
+      sum -= gray[y * width + Math.min(width - 1, Math.max(0, x - radius))];
+      sum += gray[y * width + Math.min(width - 1, Math.max(0, x + radius + 1))];
+    }
+  }
+  for (let x = 0; x < width; x++) {
+    let sum = 0;
+    for (let y = -radius; y <= radius; y++) {
+      sum += tmp[Math.min(height - 1, Math.max(0, y)) * width + x];
+    }
+    for (let y = 0; y < height; y++) {
+      out[y * width + x] = sum / count;
+      sum -= tmp[Math.min(height - 1, Math.max(0, y - radius)) * width + x];
+      sum += tmp[Math.min(height - 1, Math.max(0, y + radius + 1)) * width + x];
+    }
+  }
+  return out;
+}
+
+function gradientMagnitude(gray, width, height) {
+  const out = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const xl = Math.max(0, x - 1);
+      const xr = Math.min(width - 1, x + 1);
+      const yu = Math.max(0, y - 1);
+      const yd = Math.min(height - 1, y + 1);
+      const dx = gray[y * width + xr] - gray[y * width + xl];
+      const dy = gray[yd * width + x] - gray[yu * width + x];
+      out[y * width + x] = Math.hypot(dx, dy);
+    }
+  }
+  return out;
+}
+
+function applyStatFeature(gray, width, height, kind) {
+  if (kind === 'gradient') return gradientMagnitude(gray, width, height);
+  if (kind === 'highpass') {
+    const blur = boxBlur(gray, width, height, STAT_FEATURES.hpRadius);
+    const out = new Float32Array(gray.length);
+    for (let i = 0; i < out.length; i++) out[i] = gray[i] - blur[i];
+    return out;
+  }
+  return gray;
+}
+
+// Feature-transform a grayscale patch, contrast-stretch it and pack it as
+// 4-bit values (base64). Robust 2–98% clipping keeps one bright glare pixel
+// from crushing the rest of the patch to a single quantization step.
+export function packStatPatch(rgba, width, height, kind = 'raw') {
+  const gray = statGrayFromRgba(rgba, width, height);
+  const feat = applyStatFeature(gray, width, height, kind);
+  const sorted = Float32Array.from(feat).sort();
+  const n = sorted.length;
+  const lo = sorted[Math.floor((n - 1) * 0.02)];
+  const hi = sorted[Math.ceil((n - 1) * 0.98)];
+  const range = hi - lo || 1;
+  const bytes = new Uint8Array((n + 1) >> 1);
+  for (let i = 0; i < n; i++) {
+    const q = Math.max(0, Math.min(15, Math.round(((feat[i] - lo) / range) * 15)));
     if (i & 1) bytes[i >> 1] |= q;
     else bytes[i >> 1] |= q << 4;
   }
@@ -162,22 +234,19 @@ export async function loadCardHashes() {
   const entries = raw.cards.map(c => {
     const entry = {
       id: c.id,
-      domain: c.domain || 'Colorless',
       h: bytesToUint32Array(decodeBase64(c.h)),
       c: normalizeColor(decodeBase64(c.c)),
       g: normalizeGray(decodeBase64(c.g))
     };
-    if (stat && c.sm && c.sp) {
-      entry.statM = decodeStatPatch(c.sm, stat.mw, stat.mh);
-      entry.statP = decodeStatPatch(c.sp, stat.pw, stat.ph);
-    }
+    if (stat && c.sm) entry.statM = decodeStatPatch(c.sm, stat.mw, stat.mh);
+    if (stat && c.sp) entry.statP = decodeStatPatch(c.sp, stat.pw, stat.ph);
     return entry;
   });
   cachedHashes = {
     version: raw.version,
     inset: raw.inset ?? 0.04,
     entries,
-    domainSignatures: raw.domainSignatures || {},
+    byId: new Map(entries.map(e => [e.id, e])),
     stat
   };
   return cachedHashes;
@@ -273,136 +342,124 @@ export function computeFrameDescriptor(rgba, width, height) {
   };
 }
 
-// Classify the camera frame's domain by nearest precomputed domain color signature.
-// Returns { domain, margin } where margin = secondBestDistance - bestDistance.
-// A small margin means the domain is ambiguous and we should not pre-filter.
-export function classifyDomain(descriptorColor, domainSignatures) {
-  const signatures = domainSignatures || {};
-  const domains = Object.keys(signatures);
-  if (!domains.length) return { domain: null, margin: 0 };
+// --- Card facts: the three printed values the player can see at a glance ---
+// Domain (colour), Power (big top-left number; card.energy in the data) and
+// Might (top-right number). Suggestions are always restricted to cards that
+// satisfy the confirmed facts; visual similarity only orders that bucket.
 
-  let bestDomain = null;
-  let bestDist = Infinity;
-  let secondDist = Infinity;
+export const DOMAINS = ['Calm', 'Fury', 'Body', 'Chaos', 'Mind', 'Order', 'Colorless'];
+export const FACT_NONE = 'none';
 
-  for (const d of domains) {
-    const sig = signatures[d];
-    let dist = 0;
-    for (let k = 0; k < 48; k++) dist += Math.abs(descriptorColor[k] - sig[k]);
-    dist /= 48;
-    if (dist < bestDist) {
-      secondDist = bestDist;
-      bestDist = dist;
-      bestDomain = d;
-    } else if (dist < secondDist) {
-      secondDist = dist;
-    }
-  }
-
-  const margin = secondDist - bestDist;
-  return { domain: bestDomain, margin };
+export function getCardDomains(card) {
+  const list = Array.isArray(card?.domains) ? card.domains.filter(Boolean) : [];
+  if (list.length) return list;
+  return card?.domain ? [card.domain] : [];
 }
 
-export function matchCardFrame(hashDB, descriptor, cardDB, domain, strictDomain = false) {
-  if (!hashDB || !descriptor || !cardDB) return null;
-  const byId = new Map(cardDB.cards.map(c => [c.id, c]));
+export function cardFactValue(card, fact) {
+  const raw = fact === 'power' ? card?.energy : card?.might;
+  return raw == null ? FACT_NONE : Number(raw);
+}
+
+// `facts` holds any of { domain, power, might }; null means "Any" and
+// FACT_NONE ('none') means the card has no number printed there.
+export function cardMatchesFacts(card, facts = {}) {
+  const { domain = null, power = null, might = null } = facts || {};
+  if (domain) {
+    const domains = getCardDomains(card);
+    // A handful of cards have no domain metadata; keep them reachable under
+    // every domain instead of filtering them out everywhere.
+    if (domains.length && !domains.includes(domain)) return false;
+  }
+  if (power != null && String(cardFactValue(card, 'power')) !== String(power)) return false;
+  if (might != null && String(cardFactValue(card, 'might')) !== String(might)) return false;
+  return true;
+}
+
+export function filterCardsByFacts(cards, facts) {
+  return (cards || []).filter(card => cardMatchesFacts(card, facts));
+}
+
+function descriptorSimilarity(entry, qH, qC, qG) {
+  let ham = 0;
+  for (let k = 0; k < 8; k++) ham += popcount32(qH[k] ^ entry.h[k]);
+  const hashSim = 1 - ham / 256;
+
+  let colDiff = 0;
+  const ec = entry.c;
+  for (let k = 0; k < 48; k++) colDiff += Math.abs(qC[k] - ec[k]);
+  const colorSim = Math.max(0, 1 - colDiff / 48 / 0.8);
+
+  let ncc = 0;
+  const eg = entry.g;
+  for (let k = 0; k < 64; k++) ncc += qG[k] * eg[k];
+  const nccSim = Math.max(0, (ncc + 1) * 0.5);
+
+  return {
+    confidence: 0.4 * hashSim + 0.35 * colorSim + 0.25 * nccSim,
+    hashSim,
+    colorSim,
+    nccSim
+  };
+}
+
+// Best visual match across every card, without sorting. Used to pick the
+// best-aligned crop of a captured frame before facts are applied.
+export function bestVisualMatch(hashDB, descriptor) {
+  if (!hashDB?.entries?.length || !descriptor) return null;
   const qH = descriptor.h;
   const qC = descriptor.c;
   const qG = descriptor.g;
-
-  // Domain handling:
-  // - strictDomain (user explicitly picked a non-Colorless domain): restrict
-  //   the search to that domain. Safe because the domain is a user choice,
-  //   not an automatic guess, so a misclassification can't lock the real
-  //   card out.
-  // - otherwise (All, or auto-classified): always search every card and apply
-  //   a small soft boost/penalty so a wrong guess never eliminates the
-  //   correct card.
-  let entries = hashDB.entries;
-  if (strictDomain && domain && domain !== 'Colorless') {
-    const filtered = entries.filter(e => e.domain === domain);
-    if (filtered.length) entries = filtered;
-  }
-  const domainBoost = !strictDomain && domain && domain !== 'Colorless' ? 1.12 : 1;
-  const domainPenalty = !strictDomain && domain && domain !== 'Colorless' ? 0.92 : 1;
-
-  // Stage 1: coarse score across all entries using dHash Hamming + brightness-normalized color L1
-  const coarse = new Array(entries.length);
-  for (let i = 0; i < entries.length; i++) {
-    const e = entries[i];
-    let ham = 0;
-    for (let k = 0; k < 8; k++) {
-      ham += popcount32(qH[k] ^ e.h[k]);
-    }
-    const hashSim = 1 - ham / 256; // 0..1
-
-    let colDiff = 0;
-    const ec = e.c;
-    for (let k = 0; k < 48; k++) {
-      colDiff += Math.abs(qC[k] - ec[k]);
-    }
-    // Typical same-card diff is < 0.22 per channel; clamp into 0..1 similarity
-    const colorSim = Math.max(0, 1 - colDiff / 48 / 0.8);
-
-    let score = 0.5 * hashSim + 0.5 * colorSim;
-    if (!strictDomain && domain && domain !== 'Colorless') {
-      score *= e.domain === domain ? domainBoost : domainPenalty;
-    }
-    coarse[i] = { idx: i, score, hashSim, colorSim };
-  }
-
-  coarse.sort((a, b) => b.score - a.score);
-
-  // Stage 2: re-rank top 30 using NCC (normalized cross-correlation) on 8x8 grayscale
-  const topN = Math.min(60, coarse.length);
-  const refined = [];
-  for (let i = 0; i < topN; i++) {
-    const item = coarse[i];
-    const e = entries[item.idx];
-    let ncc = 0;
-    const eg = e.g;
-    for (let k = 0; k < 64; k++) ncc += qG[k] * eg[k];
-    const nccSim = Math.max(0, (ncc + 1) * 0.5); // map [-1,1] -> [0,1]
-
-    const confidence = 0.4 * item.hashSim + 0.35 * item.colorSim + 0.25 * nccSim;
-    const card = byId.get(e.id);
-    if (card) {
-      refined.push({
-        card,
-        confidence,
-        hashSim: item.hashSim,
-        colorSim: item.colorSim,
-        nccSim,
-        statM: e.statM,
-        statP: e.statP
-      });
+  let best = null;
+  for (const entry of hashDB.entries) {
+    const sim = descriptorSimilarity(entry, qH, qC, qG);
+    if (!best || sim.confidence > best.confidence) {
+      best = { entry, ...sim };
     }
   }
-
-  refined.sort((a, b) => b.confidence - a.confidence);
-  if (!refined.length) return null;
-
-  return {
-    best: refined[0],
-    second: refined[1] || null,
-    topCandidates: refined.slice(0, 5),
-    allCandidates: refined
-  };
+  return best;
 }
+
+// Rank only the cards that already satisfy the facts bucket. Every card in
+// `cards` is returned (weak visual scores are not hidden), best match first.
+export function rankCardsWithinFacts(hashDB, descriptor, cards) {
+  if (!hashDB || !descriptor || !cards?.length) return [];
+  const byId = hashDB.byId || new Map(hashDB.entries.map(e => [e.id, e]));
+  const qH = descriptor.h;
+  const qC = descriptor.c;
+  const qG = descriptor.g;
+  const ranked = [];
+  for (const card of cards) {
+    const entry = byId.get(card.id);
+    if (!entry) continue;
+    ranked.push({ card, ...descriptorSimilarity(entry, qH, qC, qG) });
+  }
+  ranked.sort((a, b) => b.confidence - a.confidence);
+  return ranked;
+}
+
+// --- Reading Power / Might from a captured frame ---
 
 function statTexture(patch, width, height) {
   if (!patch || patch.width !== width || patch.height !== height) return null;
   return statGrayFromRgba(patch.rgba, width, height);
 }
 
-// Turn captured Might/Power regions (with `pad` pixels of slack on every side)
-// into probe textures. Returns null when the captures are missing or malformed.
+// Turn captured Power/Might regions (with `pad` pixels of slack on every side)
+// into probe textures, applying the same feature transform stored for each
+// stat. Returns null when the captures are missing or malformed.
 export function computeStatProbe(stat, patches) {
   if (!stat || !patches) return null;
   const pad = stat.pad ?? 4;
-  const m = statTexture(patches.might, stat.mw + pad * 2, stat.mh + pad * 2);
-  const p = statTexture(patches.power, stat.pw + pad * 2, stat.ph + pad * 2);
-  if (!m || !p) return null;
+  const mw = stat.mw + pad * 2;
+  const mh = stat.mh + pad * 2;
+  const pw = stat.pw + pad * 2;
+  const ph = stat.ph + pad * 2;
+  const mGray = statTexture(patches.might, mw, mh);
+  const pGray = statTexture(patches.power, pw, ph);
+  if (!mGray || !pGray) return null;
+  const m = applyStatFeature(mGray, mw, mh, STAT_FEATURES.might);
+  const p = applyStatFeature(pGray, pw, ph, STAT_FEATURES.power);
   return { m, p, mw: stat.mw, mh: stat.mh, pw: stat.pw, ph: stat.ph, pad };
 }
 
@@ -448,57 +505,69 @@ function bestWindowNcc(windows, ref) {
   return Math.max(0, Math.min(1, (best + 1) * 0.5));
 }
 
-// Re-rank the best visual candidates with the printed Might/Power check. Only
-// relative differences matter: the candidate whose stat patches fit the probe
-// best keeps its visual confidence, while weaker fits are pulled down. A wider
-// pool than the displayed five lets a visually close runner-up recover.
-export function rerankWithStats(result, probe, limit = 24) {
-  if (!result || !probe) return result;
-  const source = result.allCandidates || result.topCandidates || [];
-  if (source.length < 2) return result;
-  const candidates = source.slice(0, Math.max(2, limit));
-  const winM = normalizedWindows(
-    probe.m,
-    probe.mw + probe.pad * 2,
-    probe.mh + probe.pad * 2,
-    probe.mw,
-    probe.mh,
-    probe.pad
-  );
+function classifyProbeValue(windows, exemplars) {
+  if (!windows || !exemplars?.length) return null;
+  const bestByValue = new Map();
+  for (const { value, patch } of exemplars) {
+    const score = bestWindowNcc(windows, patch);
+    const prev = bestByValue.get(value);
+    if (prev == null || score > prev) bestByValue.set(value, score);
+  }
+  const ordered = [...bestByValue.entries()].sort((a, b) => b[1] - a[1]);
+  if (!ordered.length) return null;
+  const [value, score] = ordered[0];
+  const runnerUp = ordered[1]?.[1] ?? 0;
+  const margin = score - runnerUp;
+  if (score < STAT_READ_MIN) return null;
+  if (ordered.length > 1 && margin < STAT_READ_MARGIN) return null;
+  return { value, score, margin };
+}
+
+// Read the printed Power and Might numbers from a probe by comparing it with
+// the exemplar patches of the cards in the given entries (usually the chosen
+// domain). Cards with no printed number contribute FACT_NONE exemplars so
+// icons/legends/spells don't get misread as a digit. A fact comes back null
+// when the read is weak or ambiguous, so the player can set it by hand.
+export function readFactsFromProbe(probe, entries, cardDB) {
+  const out = { power: null, might: null };
+  if (!probe || !entries?.length || !cardDB) return out;
+  const byId = cardDB.byId || new Map((cardDB.cards || []).map(c => [c.id, c]));
+  const pad = probe.pad;
   const winP = normalizedWindows(
     probe.p,
-    probe.pw + probe.pad * 2,
-    probe.ph + probe.pad * 2,
+    probe.pw + pad * 2,
+    probe.ph + pad * 2,
     probe.pw,
     probe.ph,
-    probe.pad
+    pad
   );
-  const scores = candidates.map(c => {
-    if (!c.statM || !c.statP) return null;
-    return 0.65 * bestWindowNcc(winM, c.statM) + 0.35 * bestWindowNcc(winP, c.statP);
-  });
-  const known = scores.filter(s => s != null);
-  if (!known.length) return result;
-  const bestStat = Math.max(...known);
-  const reranked = candidates
-    .map((c, idx) => {
-      const s = scores[idx];
-      const base = c.baseConfidence ?? c.confidence;
-      const bonus = s == null ? 0 : STAT_WEIGHT * (s - bestStat);
-      return {
-        ...c,
-        baseConfidence: base,
-        statSimilarity: s,
-        confidence: Math.max(0, Math.min(1, base + bonus)),
-        _order: idx
-      };
-    })
-    .sort((a, b) => b.confidence - a.confidence || a._order - b._order)
-    .map(({ _order, ...rest }) => rest);
-  return {
-    best: reranked[0],
-    second: reranked[1] || null,
-    topCandidates: reranked.slice(0, 5),
-    allCandidates: reranked
-  };
+  const winM = normalizedWindows(
+    probe.m,
+    probe.mw + pad * 2,
+    probe.mh + pad * 2,
+    probe.mw,
+    probe.mh,
+    pad
+  );
+  const powerExemplars = [];
+  const mightExemplars = [];
+  for (const entry of entries) {
+    const card = byId.get(entry.id);
+    if (!card) continue;
+    if (entry.statP) {
+      powerExemplars.push({
+        value: card.energy != null ? Number(card.energy) : FACT_NONE,
+        patch: entry.statP
+      });
+    }
+    if (entry.statM) {
+      mightExemplars.push({
+        value: card.might != null ? Number(card.might) : FACT_NONE,
+        patch: entry.statM
+      });
+    }
+  }
+  out.power = classifyProbeValue(winP, powerExemplars);
+  out.might = classifyProbeValue(winM, mightExemplars);
+  return out;
 }

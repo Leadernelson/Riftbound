@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 import {
-  matchCardFrame,
+  rankCardsWithinFacts,
   decodeBase64,
   bytesToUint32Array,
   normalizeColor,
@@ -13,8 +13,9 @@ import {
 } from '../src/matcher.js';
 
 // Offline diagnostic: perturb each card's stored descriptor (lighting / blur
-// simulation) and check whether matchCardFrame still recovers the correct card.
-// Reports top-1 / top-3 / top-5 accuracy and the average best-vs-second gap.
+// simulation) and check whether visual ranking still recovers the correct card
+// inside an unrestricted bucket. Reports top-1 / top-3 / top-5 accuracy and the
+// average best-vs-second gap.
 
 const ROOT = path.join(__dirname, '..');
 
@@ -89,12 +90,12 @@ async function main() {
 
   for (const entry of sample) {
     const query = perturb(entry);
-    const result = matchCardFrame(hashDB, query, cardDB);
-    if (!result) continue;
+    const ranked = rankCardsWithinFacts(hashDB, query, cardDB.cards);
+    if (!ranked.length) continue;
 
-    const bestId = result.best.card.id;
-    const topIds = result.topCandidates.map(c => c.card.id);
-    const gap = result.best.confidence - (result.second ? result.second.confidence : 0);
+    const bestId = ranked[0].card.id;
+    const topIds = ranked.slice(0, 5).map(c => c.card.id);
+    const gap = ranked[0].confidence - (ranked[1] ? ranked[1].confidence : 0);
     gaps.push(gap);
 
     if (bestId === entry.id) top1++;

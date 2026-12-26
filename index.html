@@ -46,81 +46,72 @@
         <!-- Scan panel -->
         <section class="panel active" id="panel-scan">
           <div class="scan-card">
-            <!-- Domain filter chips -->
-            <div class="filter-pills" id="domain-pills">
-              <button class="pill active" type="button" data-domain="All" aria-pressed="true">
-                All
-              </button>
-              <button
-                class="pill"
-                type="button"
-                data-domain="Calm"
-                aria-pressed="false"
-                aria-label="Calm domain"
-                title="Calm"
+            <!-- Explicit domain selector (required, named + color, persisted) -->
+            <div class="scan-domain">
+              <span class="scan-label" id="domain-label">Domain</span>
+              <div
+                class="filter-pills"
+                id="domain-pills"
+                role="group"
+                aria-labelledby="domain-label"
               >
-                <span class="domain-dot calm" aria-hidden="true"></span>
-              </button>
-              <button
-                class="pill"
-                type="button"
-                data-domain="Fury"
-                aria-pressed="false"
-                aria-label="Fury domain"
-                title="Fury"
-              >
-                <span class="domain-dot fury" aria-hidden="true"></span>
-              </button>
-              <button
-                class="pill"
-                type="button"
-                data-domain="Body"
-                aria-pressed="false"
-                aria-label="Body domain"
-                title="Body"
-              >
-                <span class="domain-dot body" aria-hidden="true"></span>
-              </button>
-              <button
-                class="pill"
-                type="button"
-                data-domain="Chaos"
-                aria-pressed="false"
-                aria-label="Chaos domain"
-                title="Chaos"
-              >
-                <span class="domain-dot chaos" aria-hidden="true"></span>
-              </button>
-              <button
-                class="pill"
-                type="button"
-                data-domain="Mind"
-                aria-pressed="false"
-                aria-label="Mind domain"
-                title="Mind"
-              >
-                <span class="domain-dot mind" aria-hidden="true"></span>
-              </button>
-              <button
-                class="pill"
-                type="button"
-                data-domain="Order"
-                aria-pressed="false"
-                aria-label="Order domain"
-                title="Order"
-              >
-                <span class="domain-dot order" aria-hidden="true"></span>
-              </button>
-              <button
-                class="pill"
-                type="button"
-                data-domain="Colorless"
-                aria-pressed="false"
-                aria-label="Colorless domain"
-                title="Colorless"
-              >
-                <span class="domain-dot colorless" aria-hidden="true"></span>
-              </button>
+                <button
+                  class="pill domain-pill"
+                  type="button"
+                  data-domain="Calm"
+                  aria-pressed="false"
+                >
+                  <span class="domain-dot calm" aria-hidden="true"></span>Calm
+                </button>
+                <button
+                  class="pill domain-pill"
+                  type="button"
+                  data-domain="Fury"
+                  aria-pressed="false"
+                >
+                  <span class="domain-dot fury" aria-hidden="true"></span>Fury
+                </button>
+                <button
+                  class="pill domain-pill"
+                  type="button"
+                  data-domain="Body"
+                  aria-pressed="false"
+                >
+                  <span class="domain-dot body" aria-hidden="true"></span>Body
+                </button>
+                <button
+                  class="pill domain-pill"
+                  type="button"
+                  data-domain="Chaos"
+                  aria-pressed="false"
+                >
+                  <span class="domain-dot chaos" aria-hidden="true"></span>Chaos
+                </button>
+                <button
+                  class="pill domain-pill"
+                  type="button"
+                  data-domain="Mind"
+                  aria-pressed="false"
+                >
+                  <span class="domain-dot mind" aria-hidden="true"></span>Mind
+                </button>
+                <button
+                  class="pill domain-pill"
+                  type="button"
+                  data-domain="Order"
+                  aria-pressed="false"
+                >
+                  <span class="domain-dot order" aria-hidden="true"></span>Order
+                </button>
+                <button
+                  class="pill domain-pill"
+                  type="button"
+                  data-domain="Colorless"
+                  aria-pressed="false"
+                >
+                  <span class="domain-dot colorless" aria-hidden="true"></span>Colorless
+                </button>
+              </div>
             </div>
             <div class="viewfinder" id="viewfinder">
               <video id="scanner-video" playsinline autoplay muted></video>
@@ -129,33 +120,50 @@
                 <div class="card-frame" id="card-frame">
                   <span class="card-frame-label">Fit whole card here</span>
                 </div>
-                <p class="hint">Hold upright — scans automatically (tap to focus)</p>
+                <p class="hint">Fit the whole card, then tap Scan card</p>
               </div>
-              <!-- Candidate propositions overlay (continuous, updates every frame) -->
-              <div class="propositions hidden" id="propositions">
-                <div class="propositions-header">
-                  <span class="propositions-title">Is this your card?</span>
-                  <button
-                    class="btn outline btn-sm"
-                    id="btn-props-none"
-                    type="button"
-                    aria-label="None of these"
-                  >
-                    None of these
-                  </button>
-                </div>
-                <div
-                  class="propositions-row"
-                  id="propositions-row"
-                  role="group"
-                  aria-label="Card propositions"
-                ></div>
-                <p class="propositions-hint hidden" id="propositions-hint">
-                  Hold steady — scanning
-                </p>
+              <!-- Frozen captured frame shown while reviewing facts & suggestions -->
+              <div class="review-overlay hidden" id="review-overlay">
+                <canvas id="review-canvas" class="review-frame"></canvas>
+                <span class="review-badge">Captured frame</span>
               </div>
             </div>
             <div class="scan-status" id="scan-status" aria-live="polite">Starting camera…</div>
+
+            <!-- Review: editable fact chips + fact-bucket suggestions -->
+            <div class="review-panel hidden" id="review-panel">
+              <div class="facts-grid">
+                <div class="fact-row">
+                  <span class="fact-label">Power</span>
+                  <div
+                    class="fact-chips"
+                    id="power-chips"
+                    role="group"
+                    aria-label="Power"
+                  ></div>
+                </div>
+                <div class="fact-row">
+                  <span class="fact-label">Might</span>
+                  <div
+                    class="fact-chips"
+                    id="might-chips"
+                    role="group"
+                    aria-label="Might"
+                  ></div>
+                </div>
+              </div>
+              <div class="suggestions-header">
+                <span class="suggestions-title">Suggestions</span>
+                <span class="suggestions-count" id="suggestions-count">0 cards</span>
+              </div>
+              <div
+                class="suggestion-list"
+                id="suggestion-list"
+                role="list"
+                aria-label="Card suggestions"
+              ></div>
+            </div>
+
             <div class="scan-actions">
               <button
                 class="btn outline torch-btn hidden"
@@ -166,7 +174,10 @@
               >
                 Flash off
               </button>
-              <button class="btn outline" id="btn-rescan" type="button">Rescan</button>
+              <button class="btn primary" id="btn-scan" type="button" disabled>
+                Scan card
+              </button>
+              <button class="btn outline hidden" id="btn-rescan" type="button">Retake</button>
               <button class="btn outline" id="btn-manual" type="button">Enter manually</button>
             </div>
             <div class="last-scan" id="last-scan" aria-live="polite"></div>
