@@ -127,16 +127,8 @@ describe('stat-patch descriptors', () => {
     expect(dot(aDecoded, aDecoded)).toBeGreaterThan(dot(aDecoded, bDecoded));
 
     // Gradient (Might) and high-pass (Power) both produce usable descriptors.
-    const aPower = decodeStatPatch(
-      packStatPatch(a.power, pw, ph, STAT_FEATURES.power),
-      pw,
-      ph
-    );
-    const bPower = decodeStatPatch(
-      packStatPatch(b.power, pw, ph, STAT_FEATURES.power),
-      pw,
-      ph
-    );
+    const aPower = decodeStatPatch(packStatPatch(a.power, pw, ph, STAT_FEATURES.power), pw, ph);
+    const bPower = decodeStatPatch(packStatPatch(b.power, pw, ph, STAT_FEATURES.power), pw, ph);
     expect(dot(aPower, aPower)).toBeGreaterThan(dot(aPower, bPower));
   });
 
@@ -236,11 +228,7 @@ describe('fact buckets', () => {
 
   it('requires domain, Power and Might to match and keeps dual/unknown cards reachable', () => {
     const ids = facts => filterCardsByFacts(cards, facts).map(c => c.id);
-    expect(ids({ domain: 'Mind', power: 5, might: 5 })).toEqual([
-      'mind-5-5',
-      'dual',
-      'unknown'
-    ]);
+    expect(ids({ domain: 'Mind', power: 5, might: 5 })).toEqual(['mind-5-5', 'dual', 'unknown']);
     expect(ids({ domain: 'Chaos', power: 5, might: 5 })).toEqual(['dual', 'unknown']);
     expect(ids({ domain: 'Mind', power: 5, might: 4 })).toEqual(['mind-5-4']);
     expect(ids({ domain: 'Mind', might: FACT_NONE })).toEqual(['spell']);

@@ -845,9 +845,7 @@ async function scanNow() {
     }
     const probe = captureStatProbe(snapshot, geom, best.transform);
     const domainCards = filterCardsByFacts(cardDB.cards, { domain: userDomain });
-    const domainEntries = domainCards
-      .map(c => hashDB.byId.get(c.id))
-      .filter(Boolean);
+    const domainEntries = domainCards.map(c => hashDB.byId.get(c.id)).filter(Boolean);
     const read = probe
       ? readFactsFromProbe(probe, domainEntries, cardDB)
       : { power: null, might: null };

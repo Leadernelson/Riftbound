@@ -83,20 +83,14 @@ function installFakeCanvas() {
           for (let y = 0; y < dh; y++) {
             const ty = Math.round(dy) + y;
             if (ty < 0 || ty >= dstH) continue;
-            const fy = Math.max(
-              0,
-              Math.min(srcH - 1, sy + ((y + 0.5) * sh) / dh - 0.5)
-            );
+            const fy = Math.max(0, Math.min(srcH - 1, sy + ((y + 0.5) * sh) / dh - 0.5));
             const y0 = Math.floor(fy);
             const y1 = Math.min(srcH - 1, y0 + 1);
             const wy = fy - y0;
             for (let x = 0; x < dw; x++) {
               const tx = Math.round(dx) + x;
               if (tx < 0 || tx >= dstW) continue;
-              const fx = Math.max(
-                0,
-                Math.min(srcW - 1, sx + ((x + 0.5) * sw) / dw - 0.5)
-              );
+              const fx = Math.max(0, Math.min(srcW - 1, sx + ((x + 0.5) * sw) / dw - 0.5));
               const x0 = Math.floor(fx);
               const x1 = Math.min(srcW - 1, x0 + 1);
               const wx = fx - x0;
@@ -233,10 +227,7 @@ practiceDescribe('scanner practice flow (example RAD SP4.png)', () => {
 
   it('captures once, auto-reads Power/Might, and ranks only the fact bucket', async () => {
     click($('#btn-scan'));
-    await waitFor(
-      () => !$('#review-panel').classList.contains('hidden'),
-      'review panel visible'
-    );
+    await waitFor(() => !$('#review-panel').classList.contains('hidden'), 'review panel visible');
 
     expect($('#review-overlay').classList.contains('hidden')).toBe(false);
     expect($('#btn-scan').classList.contains('hidden')).toBe(true);
@@ -293,10 +284,7 @@ practiceDescribe('scanner practice flow (example RAD SP4.png)', () => {
       const coll = await db.getCollection();
       return coll.find(c => c.id === 'rad-sp4-005')?.count === 1;
     }, 'card added to collection');
-    await waitFor(
-      () => $('#review-panel').classList.contains('hidden'),
-      'returned to live camera'
-    );
+    await waitFor(() => $('#review-panel').classList.contains('hidden'), 'returned to live camera');
     await waitFor(() => $('#last-scan .scan-result.ok'), 'add result shown');
 
     expect($('#last-scan').textContent).toContain("Kai'Sa, Rebel");
@@ -315,19 +303,13 @@ practiceDescribe('scanner practice flow (example RAD SP4.png)', () => {
 
     // Next capture re-runs auto-read instead of keeping the manual Power=Any.
     click($('#btn-scan'));
-    await waitFor(
-      () => !$('#review-panel').classList.contains('hidden'),
-      'second review visible'
-    );
+    await waitFor(() => !$('#review-panel').classList.contains('hidden'), 'second review visible');
     expect($('#power-chips .fact-chip.active')?.dataset.value).toBe('5');
     expect($('#might-chips .fact-chip.active')?.dataset.value).toBe('5');
     expect($('#suggestion-list .suggestion-card')?.dataset.cardId).toBe('rad-sp4-005');
 
     click($('#btn-rescan'));
-    await waitFor(
-      () => $('#review-panel').classList.contains('hidden'),
-      'retake returns to live'
-    );
+    await waitFor(() => $('#review-panel').classList.contains('hidden'), 'retake returns to live');
     expect($('#review-overlay').classList.contains('hidden')).toBe(true);
     expect($('#btn-scan').classList.contains('hidden')).toBe(false);
     expect($('#btn-rescan').classList.contains('hidden')).toBe(true);

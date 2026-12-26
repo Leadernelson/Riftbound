@@ -177,19 +177,7 @@ async function processCard(card) {
   return entry;
 }
 
-async function computeStatPatch(
-  buf,
-  imgW,
-  imgH,
-  left,
-  top,
-  cw,
-  ch,
-  box,
-  targetW,
-  targetH,
-  kind
-) {
+async function computeStatPatch(buf, imgW, imgH, left, top, cw, ch, box, targetW, targetH, kind) {
   const x = left + Math.round(box.u0 * cw);
   const y = top + Math.round(box.v0 * ch);
   const width = Math.min(imgW - x, Math.round((box.u1 - box.u0) * cw));
