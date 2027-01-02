@@ -22,8 +22,7 @@ export default defineConfig({
           swDest: path.join(__dirname, 'dist', 'sw.js'),
           globDirectory: path.join(__dirname, 'dist'),
           globPatterns: ['**/*.{js,css,html,png,jpg,json,woff2}'],
-          clientsClaim: true,
-          skipWaiting: true,
+          globIgnores: ['**/card-hashes.json'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/huggingface\.co/,
@@ -31,6 +30,14 @@ export default defineConfig({
               options: {
                 cacheName: 'card-images',
                 expiration: { maxEntries: 200, maxAgeSeconds: 7 * 24 * 60 * 60 }
+              }
+            },
+            {
+              urlPattern: /card-hashes\.json$/,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'card-hashes',
+                expiration: { maxEntries: 2, maxAgeSeconds: 30 * 24 * 60 * 60 }
               }
             }
           ]

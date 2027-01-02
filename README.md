@@ -178,12 +178,12 @@ branching, commit style, and pull request expectations. Please also follow the
 
 ### Near Term
 
-- [ ] **Collection search & filters** — Filter the My Collection tab by name, set, domain, type, and rarity; add a `+` button alongside `−` for quick quantity edits.
-- [ ] **Import / export collection** — Backup and restore your collection as JSON or CSV so data isn't tied to a single browser.
+- [x] **Collection search & filters** — Filter the My Collection tab by name, set, domain, type, and rarity; add a `+` button alongside `−` for quick quantity edits.
+- [x] **Import / export collection** — Backup and restore your collection as JSON or CSV so data isn't tied to a single browser.
 
 ### Scanner Improvements
 
-- [ ] **Batch / rapid scan feedback** — Subtle audio chime or haptic vibration (`navigator.vibrate`) when a card is added.
+- [x] **Batch / rapid scan feedback** — Subtle audio chime or haptic vibration (`navigator.vibrate`) when a card is added in Rapid mode.
 - [ ] **Foil & glare handling** — Benchmark and tune descriptors on real foil/sleeved cards photographed at slight angles.
 
 ### Long-term goals
@@ -191,7 +191,7 @@ branching, commit style, and pull request expectations. Please also follow the
 - [ ] **Multiple collection profiles** — Keep separate collections for different players or play groups, with explicit profile switching so card counts are never mixed.
 - [ ] **Optional cross-device sync** — Let users sync collections and decks through storage they choose, while keeping local IndexedDB storage and offline use as the default.
 - [ ] **Additional play formats** — Explore Draft/Limited support with data-driven rules, without compromising the reliability of the current 1v1 Constructed builder.
-- [ ] **Share custom decks** — Share built decks via copied/exportable text and re-import them.
+- [x] **Share custom decks** — Share built decks via copied/exportable text and re-import them.
 - [ ] **Wishlist / shopping list** — Generate a combined missing-cards list across multiple target decks.
 - [ ] **Automated set updates** — Run `fetch-cards` and `build-hashes` via a scheduled GitHub Action whenever new Riftbound sets release.
 

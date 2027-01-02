@@ -1,4 +1,3 @@
-import { removeCardFromCollection } from './db.js';
 import {
   getCardDomains,
   ownershipByName,
@@ -28,51 +27,146 @@ export function setRefs(cdb, coll) {
   collection = coll;
 }
 
+let lastCollectionUndo = null;
+
+export function undoLastCollectionChange(collection, cardDB) {
+  if (!lastCollectionUndo) return false;
+  const { card, previousCount } = lastCollectionUndo;
+  lastCollectionUndo = null;
+  const toast = document.getElementById('collection-toast');
+  if (toast) toast.classList.add('hidden');
+  setCollectionCardQty(collection, card, previousCount, cardDB);
+  return true;
+}
+
+function setCollectionCardQty(collection, card, count, cardDB) {
+  import('./db.js').then(({ setCollectionCard }) => {
+    setCollectionCard(collection, card, count)
+      .then(() => renderCollection(collection, cardDB))
+      .catch(e => console.error('Could not update collection:', e));
+  });
+}
+
+function showCollectionToast(message) {
+  const toast = document.getElementById('collection-toast');
+  if (!toast) return;
+  toast.textContent = '';
+  const text = document.createElement('span');
+  text.textContent = message;
+  toast.appendChild(text);
+  const undo = document.createElement('button');
+  undo.type = 'button';
+  undo.className = 'btn outline btn-sm';
+  undo.textContent = 'Undo';
+  undo.addEventListener('click', () => undoLastCollectionChange(collection, cardDB));
+  toast.appendChild(undo);
+  toast.classList.remove('hidden');
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => toast.classList.add('hidden'), 6000);
+}
+
 export function renderCollection(coll, cdb) {
   cardDB = cdb;
   collection = coll;
   const list = document.getElementById('collection-list');
   const countEl = document.getElementById('collection-count');
-  countEl.textContent = `${coll.reduce((s, c) => s + (c.count || 1), 0)} cards`;
+  const searchEl = document.getElementById('collection-search');
+  const domainEl = document.getElementById('collection-domain');
+  const typeEl = document.getElementById('collection-type');
+  const sortEl = document.getElementById('collection-sort');
 
-  if (!coll.length) {
-    list.innerHTML = '<p class="empty">No cards yet. Scan your first card.</p>';
-    return;
-  }
+  const query = (searchEl?.value || '').toLowerCase().trim();
+  const domainFilter = domainEl?.value || 'all';
+  const typeFilter = typeEl?.value || 'all';
+  const sort = sortEl?.value || 'name';
 
+  const filtered = (coll || []).filter(entry => {
+    const card = entry;
+    if (query) {
+      const hay =
+        `${card.name || ''} ${card.set || ''} ${card.number || ''} ${card.type || ''} ${(card.tags || []).join(' ')}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    if (domainFilter !== 'all') {
+      const domains = Array.isArray(card.domains) ? card.domains : card.domain ? [card.domain] : [];
+      if (!domains.includes(domainFilter)) return false;
+    }
+    if (typeFilter !== 'all' && card.type !== typeFilter) return false;
+    return true;
+  });
+
+  const sorted = [...filtered].sort((a, b) => {
+    if (sort === 'count') return (b.count || 1) - (a.count || 1);
+    if (sort === 'set')
+      return (
+        String(a.set || '').localeCompare(String(b.set || '')) ||
+        String(a.number || '').localeCompare(String(b.number || ''))
+      );
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
+
+  // Group by id but keep filtered/sorted rows.
   const grouped = new Map();
-  for (const c of coll) {
+  for (const c of sorted) {
     if (!grouped.has(c.id)) grouped.set(c.id, { ...c, total: 0 });
     grouped.get(c.id).total += c.count || 1;
+  }
+
+  const totalCards = coll.reduce((s, c) => s + (c.count || 1), 0);
+  if (countEl) countEl.textContent = `${totalCards} cards`;
+
+  if (!grouped.size) {
+    list.innerHTML = '<p class="empty">No cards match these filters.</p>';
+    return;
   }
 
   list.innerHTML = '';
   for (const [id, entry] of grouped) {
     const el = document.createElement('div');
     el.className = 'collection-row';
+    el.dataset.id = id;
     el.innerHTML = `
       <img class="row-img" src="${escapeHtml(entry.image || `${import.meta.env.BASE_URL}placeholder.svg`)}" alt="${escapeHtml(entry.name)}" loading="lazy" />
       <div class="row-info">
         <div class="row-name">${escapeHtml(entry.name)}</div>
-        <div class="row-meta">${escapeHtml(entry.set.toUpperCase())} · ${escapeHtml(entry.number)} · ${escapeHtml(entry.type)}</div>
+        <div class="row-meta">${escapeHtml(String(entry.set || '').toUpperCase())} · ${escapeHtml(entry.number || '')} · ${escapeHtml(entry.type || '')}</div>
       </div>
       <div class="row-count">x${entry.total}</div>
+      <button class="row-add" type="button" aria-label="Add one ${escapeHtml(entry.name)}" data-id="${escapeHtml(id)}">+</button>
       <button class="row-remove" type="button" aria-label="Remove one ${escapeHtml(entry.name)}" data-id="${escapeHtml(id)}">−</button>
     `;
-    const removeBtn = el.querySelector('.row-remove');
-    removeBtn.addEventListener('click', async () => {
-      removeBtn.disabled = true;
+    list.appendChild(el);
+  }
+
+  if (!list._bound) {
+    list._bound = true;
+    list.addEventListener('click', async e => {
+      const addBtn = e.target.closest('.row-add');
+      const removeBtn = e.target.closest('.row-remove');
+      const btn = addBtn || removeBtn;
+      if (!btn) return;
+      const cardId = btn.dataset.id;
+      const card = (collection || []).find(c => c.id === cardId);
+      if (!card) return;
+      btn.disabled = true;
       try {
-        await removeCardFromCollection(collection, id);
+        if (addBtn) {
+          const previous = card.count || 1;
+          await (await import('./db.js')).addCardToCollection(collection, card);
+          lastCollectionUndo = { card: { ...card }, previousCount: previous };
+          showCollectionToast(`Added 1 ${card.name}`);
+        } else {
+          const previous = card.count || 1;
+          await (await import('./db.js')).removeCardFromCollection(collection, cardId);
+          lastCollectionUndo = { card: { ...card }, previousCount: previous };
+          showCollectionToast(`Removed 1 ${card.name}`);
+        }
         renderCollection(collection, cardDB);
-        const next = list.querySelector('.row-remove');
-        if (next) next.focus();
-      } catch (e) {
-        console.error('Failed to remove card:', e);
-        removeBtn.disabled = false;
+      } catch (err) {
+        console.error('Could not update collection:', err);
+        btn.disabled = false;
       }
     });
-    list.appendChild(el);
   }
 }
 
@@ -113,21 +207,48 @@ function progressBar(percent, cls = '') {
 
 // --- Saved Decks List View ---
 
-export function renderDecksList(decks, coll, cdb, onOpenDeck) {
+export function renderDecksList(decks, coll, cdb, onOpenDeck, handlers = {}) {
   const list = document.getElementById('deck-list');
   const countEl = document.getElementById('deck-count');
-  countEl.textContent = `${decks.length} ${decks.length === 1 ? 'deck' : 'decks'}`;
+  const searchEl = document.getElementById('deck-search');
+  const sortEl = document.getElementById('deck-sort');
 
-  if (!decks.length) {
-    list.innerHTML =
-      '<p class="empty">No decks yet. Tap <strong>+ New deck</strong> to build one from your collection.</p>';
+  const q = (searchEl?.value || '').toLowerCase().trim();
+  const sort = sortEl?.value || 'updated';
+
+  let filtered = (decks || []).filter(deck => {
+    if (!q) return true;
+    const legend = cdb?.byId?.get(deck.legendId);
+    const champion = cdb?.byId?.get(deck.chosenChampionId);
+    const hay = `${deck.name || ''} ${legend?.name || ''} ${champion?.name || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  filtered = [...filtered].sort((a, b) => {
+    if (sort === 'name') return String(a.name || '').localeCompare(String(b.name || ''));
+    if (sort === 'missing') {
+      const oa = computeDeckOwnership(a, coll, cdb);
+      const ob = computeDeckOwnership(b, coll, cdb);
+      return ob.missingCount - oa.missingCount;
+    }
+    if (sort === 'updated') return 0;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+
+  if (countEl)
+    countEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'deck' : 'decks'}`;
+
+  if (!filtered.length) {
+    list.innerHTML = decks?.length
+      ? '<p class="empty">No decks match these filters.</p>'
+      : '<p class="empty">No decks yet. Tap <strong>+ New deck</strong> to build one from your collection.</p>';
     return;
   }
 
   const byId = cdb?.byId || new Map((cdb?.cards || []).map(c => [c.id, c]));
   list.innerHTML = '';
 
-  for (const deck of decks) {
+  for (const deck of filtered) {
     const legend = deck.legendId ? byId.get(deck.legendId) : null;
     const champion = deck.chosenChampionId ? byId.get(deck.chosenChampionId) : null;
     const val = validateDeck(deck, cdb);
@@ -167,8 +288,15 @@ export function renderDecksList(decks, coll, cdb, onOpenDeck) {
       ${progressBar(own.completeness)}
       <div class="deck-stats">${own.ownedCount}/${own.totalCount} owned · M${val.mainCount}/${MAIN_DECK_SIZE} R${val.runeCount}/${RUNE_DECK_SIZE} B${val.bfCount}/${BATTLEFIELD_COUNT}</div>
       ${ownershipLine}
+      <div class="deck-row-actions">
+        <button class="btn outline btn-sm" type="button" data-action="duplicate" data-id="${escapeHtml(deck.id)}">Duplicate</button>
+        <button class="btn outline btn-sm" type="button" data-action="export" data-id="${escapeHtml(deck.id)}">Export</button>
+      </div>
     `;
-    el.addEventListener('click', () => onOpenDeck(deck.id));
+    el.addEventListener('click', e => {
+      if (e.target.closest('.deck-row-actions')) return;
+      onOpenDeck(deck.id);
+    });
     el.addEventListener('keydown', e => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
@@ -176,6 +304,18 @@ export function renderDecksList(decks, coll, cdb, onOpenDeck) {
       }
     });
     list.appendChild(el);
+  }
+
+  if (!list._bound) {
+    list._bound = true;
+    list.addEventListener('click', e => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      e.stopPropagation();
+      const id = btn.dataset.id;
+      if (btn.dataset.action === 'duplicate') handlers.onDuplicate?.(id);
+      if (btn.dataset.action === 'export') handlers.onExport?.(id);
+    });
   }
 }
 

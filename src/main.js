@@ -5,9 +5,23 @@ import {
   getCollection,
   getDecks,
   saveDeck,
-  deleteDeck
+  deleteDeck,
+  writeCollectionEntries
 } from './db.js';
 import { loadCardDB, findCardByOcr, parseOcr } from './cards.js';
+import {
+  serializeCollection,
+  parseCollectionExport,
+  serializeCollectionCSV
+} from './collection-io.js';
+import {
+  exportDeckJSON,
+  parseDeckExport,
+  exportDecksJSON,
+  buildDeckShareURL,
+  readDeckFromHash
+} from './deck-io.js';
+import { shouldAutoAddSuggestion } from './scan-policy.js';
 import {
   loadCardHashes,
   computeFrameDescriptor,
@@ -28,7 +42,8 @@ import {
   removeCardFromDeck,
   setChosenChampion,
   validateDeck,
-  migrateDeck
+  migrateDeck,
+  createEmptyDeck
 } from './decks.js';
 import {
   getCollectionBuildOptions,
@@ -85,6 +100,9 @@ let currentTab = 'scan';
 let scanState = 'live'; // 'live' | 'review'
 let reviewState = null;
 let lastAddedCard = null;
+let rapidMode = localStorage.getItem('riftbound-rapid') === 'true';
+let rapidAutoTimer = null;
+let swReloading = false;
 
 const DOMAIN_STORAGE_KEY = 'riftbound-domain';
 const storedDomain = (() => {
@@ -142,6 +160,39 @@ const manualCancel = document.getElementById('btn-manual-cancel');
 const manualAdd = document.getElementById('btn-manual-add');
 const manualError = document.getElementById('manual-error');
 const rescanBtn = document.getElementById('btn-rescan');
+
+// Collection toolbar
+const collectionSearchInput = document.getElementById('collection-search');
+const collectionDomainSelect = document.getElementById('collection-domain');
+const collectionTypeSelect = document.getElementById('collection-type');
+const collectionSortSelect = document.getElementById('collection-sort');
+const collectionExportJsonBtn = document.getElementById('collection-export-json');
+const collectionExportCsvBtn = document.getElementById('collection-export-csv');
+const collectionImportModeSelect = document.getElementById('collection-import-mode');
+const collectionImportBtn = document.getElementById('collection-import');
+const collectionImportFileInput = document.getElementById('collection-import-file');
+
+// Deck toolbar / editor actions
+const deckSearchInput = document.getElementById('deck-search');
+const deckSortSelect = document.getElementById('deck-sort');
+const deckExportAllBtn = document.getElementById('btn-export-all-decks');
+const deckImportBtn = document.getElementById('btn-import-deck');
+const deckImportFileInput = document.getElementById('deck-import-file');
+const editorExportBtn = document.getElementById('btn-editor-export');
+const editorShareBtn = document.getElementById('btn-editor-share');
+const deckImportDialog = document.getElementById('deck-import-dialog');
+const deckImportText = document.getElementById('deck-import-text');
+const deckImportCancelBtn = document.getElementById('btn-deck-import-cancel');
+const deckImportConfirmBtn = document.getElementById('btn-deck-import-confirm');
+const deckImportError = document.getElementById('deck-import-error');
+
+// Scanner rapid mode
+const rapidBtn = document.getElementById('btn-rapid');
+const scanAmbiguityEl = document.getElementById('scan-ambiguity');
+
+// Service worker update banner
+const swUpdateBanner = document.getElementById('sw-update-banner');
+const swUpdateBtn = document.getElementById('btn-sw-update');
 
 // Deck builder elements
 const decksModeSwitch = document.getElementById('decks-mode-switch');
@@ -420,16 +471,58 @@ function updateReviewSuggestions() {
     suggestionsCountEl.textContent = ranked.length === 1 ? '1 card' : `${ranked.length} cards`;
   }
   renderSuggestions(ranked);
+  if (scanAmbiguityEl) {
+    const note =
+      ranked.length > 1 && ranked[0].margin < 0.06
+        ? 'Multiple cards share these facts — check Power/Might before adding.'
+        : '';
+    scanAmbiguityEl.textContent = note;
+    scanAmbiguityEl.classList.toggle('hidden', !note);
+  }
+  if (rapidMode && ranked.length === 1 && shouldAutoAddSuggestion(ranked)) {
+    if (rapidAutoTimer) clearTimeout(rapidAutoTimer);
+    rapidAutoTimer = setTimeout(() => {
+      if (scanState !== 'review' || acceptingCard) return;
+      if (!shouldAutoAddSuggestion(reviewState?.suggestions || [])) return;
+      const card = reviewState.suggestions[0]?.card;
+      if (card) addSuggestedCard(card, { auto: true });
+    }, 250);
+  }
 }
 
-async function addSuggestedCard(card) {
+function playAddFeedback() {
+  try {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 880;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.08);
+    osc.onended = () => ctx.close().catch(() => {});
+  } catch (_) {}
+}
+
+async function addSuggestedCard(card, options = {}) {
   if (acceptingCard || !card) return;
   acceptingCard = true;
   try {
     await addCardToCollection(collection, card);
     lastAddedCard = card;
     renderCollection(collection, cardDB);
-    showScanResult(card, 'Added to collection', { onUndo: undoLastAdd });
+    const message = options.auto ? 'Auto-added (rapid mode)' : 'Added to collection';
+    showScanResult(card, message, { onUndo: undoLastAdd });
+    if (options.auto) {
+      try {
+        navigator.vibrate?.([30, 40, 30]);
+      } catch (_) {}
+      playAddFeedback();
+    }
     cardFrame?.classList.add('matched');
     setTimeout(() => cardFrame?.classList.remove('matched'), 850);
     returnToLive();
@@ -879,6 +972,16 @@ scanBtn?.addEventListener('click', () => {
   scanNow();
 });
 
+rapidBtn?.addEventListener('click', () => {
+  rapidMode = !rapidMode;
+  try {
+    localStorage.setItem('riftbound-rapid', rapidMode ? 'true' : 'false');
+  } catch (_) {}
+  rapidBtn.setAttribute('aria-pressed', rapidMode ? 'true' : 'false');
+  rapidBtn.textContent = rapidMode ? 'Rapid: on' : 'Rapid: off';
+  setEditorNotice?.(rapidMode ? 'Rapid scan on' : 'Rapid scan off');
+});
+
 rescanBtn?.addEventListener('click', () => {
   returnToLive();
 });
@@ -911,6 +1014,7 @@ domainPillsEl?.querySelectorAll('.pill').forEach(pill => {
     updateScanControls();
     if (scanState === 'review' && reviewState) {
       reviewState.domain = domain;
+      renderFactChips();
       updateReviewSuggestions();
       refreshScanStatus();
     } else {
@@ -922,6 +1026,10 @@ domainPillsEl?.querySelectorAll('.pill').forEach(pill => {
 updateDomainPills();
 updateTorchUI();
 updateScanControls();
+if (rapidBtn) {
+  rapidBtn.setAttribute('aria-pressed', rapidMode ? 'true' : 'false');
+  rapidBtn.textContent = rapidMode ? 'Rapid: on' : 'Rapid: off';
+}
 
 manualAdd.addEventListener('click', async () => {
   if (!cardDB) {
@@ -1005,7 +1113,7 @@ function showDecksListView() {
   syncModeSwitch(true);
   btnModeSaved.classList.add('active');
   btnModeBuild.classList.remove('active');
-  if (cardDB) renderDecksList(decks, collection, cardDB, openDeckEditor);
+  if (cardDB) refreshDecksListView();
 }
 
 function renderRecommendedBuilds() {
@@ -1551,6 +1659,77 @@ async function migrateStoredDecks() {
   }
 }
 
+function downloadText(filename, text, mime = 'text/plain') {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function handleDuplicateDeck(deckId) {
+  const found = decks.find(d => d.id === deckId);
+  if (!found || !cardDB) return;
+  const copy = structuredClone ? structuredClone(found) : JSON.parse(JSON.stringify(found));
+  copy.id = createEmptyDeck(copy.name || 'Untitled Deck').id;
+  copy.name = `${copy.name || 'Untitled Deck'} (copy)`;
+  copy.updatedAt = Date.now();
+  const saved = await saveDeck(copy);
+  decks.unshift(saved);
+  decks.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  refreshDecksListView();
+}
+
+function handleExportDeck(deckId) {
+  const found = decks.find(d => d.id === deckId);
+  if (!found || !cardDB) return;
+  downloadText(
+    `${found.name || 'deck'}.json`,
+    JSON.stringify(exportDeckJSON(found, cardDB), null, 2),
+    'application/json'
+  );
+}
+
+function refreshDecksListView() {
+  if (!cardDB) return;
+  renderDecksList(decks, collection, cardDB, openDeckEditor, {
+    onDuplicate: handleDuplicateDeck,
+    onExport: handleExportDeck
+  });
+}
+
+async function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`);
+    reg.addEventListener('updatefound', () => {
+      const worker = reg.installing;
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+          swUpdateBanner?.classList.remove('hidden');
+        }
+      });
+    });
+    swUpdateBtn?.addEventListener('click', () => {
+      if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      else location.reload();
+    });
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!swReloading) {
+        swReloading = true;
+        location.reload();
+      }
+    });
+  } catch (e) {
+    console.warn('Service worker registration failed:', e);
+  }
+}
+
 async function init() {
   setStatus('Loading card database…');
   await openCollectionDB();
@@ -1565,9 +1744,144 @@ async function init() {
   buildFactChips();
   setStatus(`Ready (${cardDB.cards.length} cards, ${collection.length} owned)`);
   await startCamera();
+
+  const shared = readDeckFromHash(location.hash, cardDB);
+  if (shared.ok && shared.deck) {
+    const saved = await saveDeck(shared.deck);
+    decks.unshift(saved);
+    decks.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    openDeckEditor(saved.id);
+    history.replaceState(null, '', location.pathname + location.search);
+  }
 }
 
+// --- Collection toolbar ---
+collectionSearchInput?.addEventListener('input', () => renderCollection(collection, cardDB));
+collectionDomainSelect?.addEventListener('change', () => renderCollection(collection, cardDB));
+collectionTypeSelect?.addEventListener('change', () => renderCollection(collection, cardDB));
+collectionSortSelect?.addEventListener('change', () => renderCollection(collection, cardDB));
+
+collectionExportJsonBtn?.addEventListener('click', () => {
+  downloadText(
+    'eep-collection.json',
+    JSON.stringify(serializeCollection(collection), null, 2),
+    'application/json'
+  );
+});
+collectionExportCsvBtn?.addEventListener('click', () => {
+  downloadText('eep-collection.csv', serializeCollectionCSV(collection), 'text/csv');
+});
+
+collectionImportBtn?.addEventListener('click', () => collectionImportFileInput?.click());
+collectionImportFileInput?.addEventListener('change', async () => {
+  const file = collectionImportFileInput.files?.[0];
+  if (!file || !cardDB) return;
+  const text = await file.text();
+  const parsed = parseCollectionExport(text, cardDB);
+  if (!parsed.ok) {
+    alert(parsed.errors.join('\n'));
+    collectionImportFileInput.value = '';
+    return;
+  }
+  const mode = collectionImportModeSelect?.value || 'merge';
+  if (mode === 'replace') {
+    if (
+      collection.length &&
+      !confirm('Replace your entire collection? Export a backup first. This cannot be undone.')
+    ) {
+      collectionImportFileInput.value = '';
+      return;
+    }
+    await writeCollectionEntries(parsed.collection, { replace: true });
+  } else {
+    await writeCollectionEntries(parsed.collection, { replace: false });
+  }
+  const latest = await getCollection();
+  collection.length = 0;
+  collection.push(...latest);
+  setRefs(cardDB, collection);
+  renderCollection(collection, cardDB);
+  if (parsed.warnings.length) alert(`Imported with warnings:\n${parsed.warnings.join('\n')}`);
+  collectionImportFileInput.value = '';
+});
+
+// --- Deck toolbar ---
+deckSearchInput?.addEventListener('input', refreshDecksListView);
+deckSortSelect?.addEventListener('change', refreshDecksListView);
+
+deckExportAllBtn?.addEventListener('click', () => {
+  downloadText(
+    'eep-decks.json',
+    JSON.stringify(exportDecksJSON(decks, cardDB), null, 2),
+    'application/json'
+  );
+});
+
+deckImportBtn?.addEventListener('click', () => {
+  deckImportText.value = '';
+  deckImportError.classList.add('hidden');
+  deckImportDialog.showModal();
+});
+deckImportCancelBtn?.addEventListener('click', () => deckImportDialog.close());
+deckImportConfirmBtn?.addEventListener('click', async () => {
+  if (!cardDB) return;
+  let input = deckImportText.value.trim();
+  const file = deckImportFileInput.files?.[0];
+  if (!input && file) input = await file.text();
+  const parsed = parseDeckExport(input, cardDB);
+  if (!parsed.ok) {
+    deckImportError.textContent = parsed.errors.join(' ');
+    deckImportError.classList.remove('hidden');
+    return;
+  }
+  if (parsed.unresolved?.length) {
+    deckImportError.textContent = `Unknown cards: ${parsed.unresolved.map(u => u.ref?.id || u.ref?.code || '').join(', ')}`;
+    deckImportError.classList.remove('hidden');
+    return;
+  }
+  const saved = await saveDeck(parsed.deck);
+  decks.unshift(saved);
+  decks.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  deckImportDialog.close();
+  deckImportFileInput.value = '';
+  refreshDecksListView();
+  setEditorNotice('Deck imported');
+});
+deckImportFileInput?.addEventListener('change', async () => {
+  const file = deckImportFileInput.files?.[0];
+  if (file) deckImportText.value = await file.text();
+});
+
+// --- Editor export/share ---
+editorExportBtn?.addEventListener('click', () => {
+  if (!activeDeck || !cardDB) return;
+  downloadText(
+    `${activeDeck.name || 'deck'}.json`,
+    JSON.stringify(exportDeckJSON(activeDeck, cardDB), null, 2),
+    'application/json'
+  );
+});
+editorShareBtn?.addEventListener('click', () => {
+  if (!activeDeck || !cardDB) return;
+  const url = buildDeckShareURL(activeDeck, cardDB);
+  if (url.length > 1800) {
+    copyToClipboard(
+      JSON.stringify(exportDeckJSON(activeDeck, cardDB)),
+      'Deck JSON copied (link too long)',
+      editorShareBtn
+    );
+  } else {
+    copyToClipboard(url, 'Share link copied', editorShareBtn);
+  }
+});
+
+// --- Service worker update banner ---
+swUpdateBtn?.addEventListener('click', () => location.reload());
+
 init();
+
+// Register service worker after init is wired.
+registerServiceWorker();
 
 async function resumeScannerIfNeeded() {
   if (document.hidden || currentTab !== 'scan' || manualDialog.open) return;

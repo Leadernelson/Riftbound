@@ -115,7 +115,63 @@ export async function clearCollection(collection) {
   });
 }
 
-// --- Decks CRUD ---
+export async function setCollectionCard(collection, card, count) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    if (count > 0) store.put({ ...card, id: card.id, count });
+    else store.delete(card.id);
+    tx.oncomplete = () => {
+      const i = collection.findIndex(c => c.id === card.id);
+      if (i >= 0) {
+        if (count > 0) collection[i].count = count;
+        else collection.splice(i, 1);
+      } else if (count > 0) {
+        collection.push({ ...card, count });
+      }
+      resolve();
+    };
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
+  });
+}
+
+export async function writeCollectionEntries(entries, { replace = false } = {}) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    if (replace) store.clear();
+    const normalized = (entries || []).map(e => ({
+      ...e,
+      id: e.id,
+      count: Math.max(1, Math.floor(Number(e.count) || 1))
+    }));
+
+    if (replace) {
+      for (const entry of normalized) store.put(entry);
+    } else {
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const merged = new Map((req.result || []).map(e => [e.id, { ...e }]));
+        for (const entry of normalized) {
+          const existing = merged.get(entry.id);
+          if (existing) existing.count = (existing.count || 1) + (entry.count || 1);
+          else merged.set(entry.id, { ...entry });
+        }
+        for (const entry of merged.values()) store.put(entry);
+      };
+      req.onerror = () => {
+        tx.abort();
+      };
+    }
+
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
+  });
+}
 
 export async function getDecks() {
   const db = await getDB();

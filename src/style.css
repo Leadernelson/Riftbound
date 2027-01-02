@@ -560,9 +560,61 @@ main {
   font-size: 18px;
   line-height: 1;
 }
-.row-remove:hover {
-  color: var(--fail);
-  border-color: var(--fail);
+.row-add {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--accent2);
+  border-radius: 6px;
+  width: 26px;
+  height: 26px;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+.row-add:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.collection-toolbar,
+.deck-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+.collection-toast,
+.sw-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.collection-toast.hidden,
+.sw-update-banner.hidden {
+  display: none;
+}
+.scan-note {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid #b45309;
+  color: #fcd34d;
+  font-size: 12px;
+}
+.scan-note.hidden {
+  display: none;
+}
+.deck-row-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 .empty {

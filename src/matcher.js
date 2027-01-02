@@ -435,6 +435,12 @@ export function rankCardsWithinFacts(hashDB, descriptor, cards) {
     ranked.push({ card, ...descriptorSimilarity(entry, qH, qC, qG) });
   }
   ranked.sort((a, b) => b.confidence - a.confidence);
+  // Expose the top-vs-runner-up gap so callers can gate automatic actions on
+  // ambiguity without re-sorting the bucket.
+  const topMargin = ranked.length > 1 ? ranked[0].confidence - ranked[1].confidence : 1;
+  ranked.forEach((item, index) => {
+    item.margin = index === 0 ? topMargin : 0;
+  });
   return ranked;
 }
 
